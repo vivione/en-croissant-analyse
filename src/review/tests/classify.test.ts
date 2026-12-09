@@ -2,7 +2,7 @@ import { INITIAL_FEN } from "chessops/fen";
 import { makeUci } from "chessops/util";
 import { expect, test } from "vitest";
 import { classifyMove, gradeByLoss } from "../classify";
-import { BOOK, LOSS_THRESHOLDS, WIN_CHANCE_K } from "../constants";
+import { BOOK, BRILLIANT, LOSS_THRESHOLDS, WIN_CHANCE_K } from "../constants";
 import {
     analysedPosition,
     buildReviewGame,
@@ -450,7 +450,7 @@ test("not brilliant: the alternative already wins", () => {
     expect(review.classification).toBe("best");
 });
 
-test("not brilliant: the sacrifice leaves the mover below 48 %", () => {
+test("not brilliant: the sacrifice leaves the mover below BRILLIANT.minWinAfter", () => {
     const review = run({
         fen: LEGAL_FEN,
         moves: ["Nxe5"],
@@ -461,7 +461,7 @@ test("not brilliant: the sacrifice leaves the mover below 48 %", () => {
         after: [{ score: cp(-100) }],
     });
     expect(review.flags.sacrifice).toBe(true);
-    expect(review.winAfter).toBeLessThan(48);
+    expect(review.winAfter).toBeLessThan(BRILLIANT.minWinAfter);
     expect(review.classification).toBe("great");
 });
 
@@ -542,4 +542,21 @@ test("missing data: no line before the move gives no grade unless book or forced
     expect(book.classification).toBe("book");
     const noAfter = run({ moves: ["e4"], before: [{ score: cp(20) }], after: [] });
     expect(noAfter.classification).toBe(null);
+});
+
+test("brilliant: Opera Game 10. Nxb5, a knight for two pawns that keeps the evaluation", () => {
+    const opera = ["e4", "e5", "Nf3", "d6", "d4", "Bg4", "dxe5", "Bxf3", "Qxf3", "dxe5"];
+    const review = run({
+        moves: [...opera, "Bc4", "Nf6", "Qb3", "Qe7", "Nc3", "c6", "Bg5", "b5", "Nxb5"],
+        before: [
+            { pv: ["played", "c6b5", "c4b5"], score: cp(200) },
+            { pv: ["c4d3"], score: cp(50) },
+        ],
+        after: [{ pv: ["c6b5", "c4b5"], score: cp(200) }],
+    });
+    expect(winChance(cp(50))).toBeLessThan(BRILLIANT.maxAlternativeWin);
+    expect(review.playedRank).toBe(1);
+    expect(review.flags.capture).toBe(true);
+    expect(review.flags.sacrifice).toBe(true);
+    expect(review.classification).toBe("brilliant");
 });

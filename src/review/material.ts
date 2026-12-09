@@ -257,7 +257,11 @@ function victimSquare(pos: Chess, move: NormalMove): Square {
 
 /**
  * A move is a sacrifice when it newly leaves material that the opponent can simply take, and the
- * mover does not get it straight back by a capture elsewhere. `move` must be legal in `before`.
+ * mover does not get it straight back by a capture elsewhere. What counts is the net material the
+ * opponent's capture wins: at least BRILLIANT.minPieceSacrifice when that capture takes a knight,
+ * bishop, rook or queen (a piece given up for less than its value, such as a knight for two
+ * pawns), at least BRILLIANT.minSacrifice when it takes a pawn (one pawn is never a sacrifice).
+ * `move` must be legal in `before`.
  */
 export function detectSacrifice(before: Chess, move: NormalMove): SacrificeInfo | null {
     const mover = before.turn;
@@ -281,7 +285,9 @@ export function detectSacrifice(before: Chess, move: NormalMove): SacrificeInfo 
             if (exchangeGain(before.board, square, opponent) > 0) continue;
             offer = capture.see - gain;
         }
-        if (offer < BRILLIANT.minSacrifice) continue;
+        const needed =
+            capture.victim === "pawn" ? BRILLIANT.minSacrifice : BRILLIANT.minPieceSacrifice;
+        if (offer < needed) continue;
         const after2 = after.clone();
         after2.play(capture.move);
         let regain = 0;

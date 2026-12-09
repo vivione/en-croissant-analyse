@@ -4,7 +4,7 @@ import { parseSan } from "chessops/san";
 import type { NormalMove } from "chessops/types";
 import { parseSquare } from "chessops/util";
 import { expect, test } from "vitest";
-import { normalizeUci, parsePosition } from "../game";
+import { buildReviewGame, normalizeUci, parsePosition } from "../game";
 import {
     countMaterial,
     detectSacrifice,
@@ -236,4 +236,42 @@ test("sacrifice: Legal's mate leaves the queen, value 6 - 1 = 5", () => {
     const after = pos.clone();
     after.play(move);
     expect(normalizeUci(after, "g4d1")).toBe("g4d1");
+});
+
+/** Opera Game (Morphy, Paris 1858) after 9... b5. */
+const OPERA = ["e4", "e5", "Nf3", "d6", "d4", "Bg4", "dxe5", "Bxf3", "Qxf3", "dxe5", "Bc4", "Nf6"];
+const OPERA_FEN = buildReviewGame(INITIAL_FEN, [...OPERA, "Qb3", "Qe7", "Nc3", "c6", "Bg5", "b5"])
+    .plies[17].fenAfter;
+
+test("sacrifice: Opera Game 10. Nxb5, a knight for two pawns, value 1", () => {
+    // cxb5 wins the knight (3) and loses the pawn to Bxb5+ (1); the knight had taken a pawn (1).
+    const { pos, move } = setup(OPERA_FEN, "Nxb5");
+    const sac = detectSacrifice(pos, move);
+    expect(sac?.value).toBe(1);
+    expect(sac?.capture.san).toBe("cxb5");
+    expect(sac?.capture.victim).toBe("knight");
+});
+
+test("sacrifice: a rook for a bishop and the recapturing pawn, value 1", () => {
+    // Rxd6 cxd6 Bxd6: Black wins 5 - 1 = 4 on d6, White took a bishop (3).
+    const { pos, move } = setup("7k/2p5/3b4/8/5B2/8/8/3R2K1 w - - 0 1", "Rxd6");
+    const sac = detectSacrifice(pos, move);
+    expect(sac?.value).toBe(1);
+    expect(sac?.capture.san).toBe("cxd6");
+    expect(sac?.capture.see).toBe(4);
+});
+
+test("sacrifice: knight takes a defended bishop is an even trade, not a sacrifice", () => {
+    const { pos, move } = setup("4k3/8/2p5/3b4/8/4N3/8/4K3 w - - 0 1", "Nxd5");
+    expect(see(pos, move)).toBe(0);
+    expect(detectSacrifice(pos, move)).toBe(null);
+});
+
+test("sacrifice: one pawn left to be taken (1. e4 e5 2. f4) is not a sacrifice", () => {
+    const fen = buildReviewGame(INITIAL_FEN, ["e4", "e5"]).plies[1].fenAfter;
+    const { pos, move } = setup(fen, "f4");
+    const after = pos.clone();
+    after.play(move);
+    expect(legalCaptures(after).map((c) => [c.san, c.see])).toEqual([["exf4", 1]]);
+    expect(detectSacrifice(pos, move)).toBe(null);
 });
