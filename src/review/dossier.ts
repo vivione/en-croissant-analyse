@@ -1,5 +1,5 @@
 import type { NormalMove } from "chessops/types";
-import { makeSquare, parseUci } from "chessops/util";
+import { makeSquare, parseUci, roleToChar } from "chessops/util";
 import { CLASS_ORDER, DOSSIER_LINE_PLIES, KEY_CLASSES } from "./constants";
 import {
     describeCapture,
@@ -487,6 +487,13 @@ export interface SummaryDossier {
     end: string | null;
     /** At most 12, in game order. */
     keyMoments: KeyMoment[];
+    /**
+     * What a summary may name without inventing it: every move of the game (suffixes stripped)
+     * and, as piece letter + square, every piece on every square it stood on during the game
+     * ("your Bc1 never moved" and "the Kg1" after castling name a piece, not a move). The moves
+     * of the request itself are known too; the validator reads them from its text.
+     */
+    knownMoves: string[];
 }
 
 function seriesOf(
@@ -507,6 +514,22 @@ function seriesOf(
         }
     }
     return out;
+}
+
+function summaryKnownMoves(game: ReviewGame): string[] {
+    const known = new Set<string>();
+    const standing = (fen: string) => {
+        for (const [square, piece] of parsePosition(fen).board) {
+            if (piece.role === "pawn") continue;
+            known.add(`${roleToChar(piece.role).toUpperCase()}${makeSquare(square)}`);
+        }
+    };
+    standing(game.rootFen);
+    for (const ply of game.plies) {
+        known.add(ply.san.replace(/[+#]+$/, ""));
+        standing(ply.fenAfter);
+    }
+    return [...known];
 }
 
 function endOf(game: ReviewGame, positions: (PositionAnalysis | null)[]): string | null {
@@ -582,6 +605,7 @@ export function buildSummaryDossier(args: {
         series: seriesOf(game, positions),
         end: endOf(game, positions),
         keyMoments,
+        knownMoves: summaryKnownMoves(game),
     };
 }
 

@@ -631,6 +631,34 @@ test("summary dossier: without a comment the key moment names the engine's prefe
     expect(text).toMatch(/- 3\.\.\. Bg4 \(Black, mistake; .*\): engine preferred 3\.\.\. exd4/);
 });
 
+test("summary dossier: known moves are the game's moves and the pieces where they stood", () => {
+    const f = opera();
+    const summary = buildSummaryDossier({
+        game: f.game,
+        positions: f.positions,
+        moves: f.moves,
+        coach: f.moves.map(() => null),
+        stats: computeStats(f.game, f.positions, f.moves),
+        language: "English",
+        perspective: "both",
+        opening: null,
+    });
+    const known = new Set(summary.knownMoves);
+    // Moves of the game, without check and mate marks.
+    const played = ["e4", "dxe5", "Bxf3", "Nxb5", "Bxb5", "O-O-O", "Qb8", "Rd8"];
+    expect(played.filter((san) => !known.has(san))).toEqual([]);
+    expect(known.has("Bxb5+")).toBe(false);
+    expect(known.has("Rd8#")).toBe(false);
+    // Pieces on squares they never moved to: at the start, and after castling.
+    const stood = ["Bc1", "Ra8", "Ke8", "Kc1", "Rd1", "Nb8"];
+    expect(stood.filter((piece) => !known.has(piece))).toEqual([]);
+    // Never a pawn as a piece, never a move nobody played.
+    expect(known.has("Pe2")).toBe(false);
+    expect(known.has("Qh5")).toBe(false);
+    expect(known.has("Kg1")).toBe(false);
+    expect(new Set(summary.knownMoves).size).toBe(summary.knownMoves.length);
+});
+
 test("summary dossier: at most twelve key moments, the largest losses, in game order", () => {
     const moves = "e4 e5 Nf3 Nc6 Bc4 Bc5 c3 Nf6 d3 d6 O-O O-O a4 a5 h3 h6".split(" ");
     const game = buildReviewGame(INITIAL_FEN, moves, {});

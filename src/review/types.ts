@@ -349,6 +349,8 @@ export interface GameSummary {
 export interface SummaryEntry {
     status: CoachStatus;
     summary: GameSummary | null;
+    /** Moves named in the summary that are neither moves of the game nor in the request it answers. */
+    unverified: string[];
     error: CoachFailure | null;
     usage: LlmUsage | null;
     model: string | null;
