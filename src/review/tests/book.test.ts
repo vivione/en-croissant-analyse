@@ -24,12 +24,21 @@ test("a game that transposes back into theory after the gap is not book again", 
     expect(book.opening).toBe("B");
 });
 
-test("leading unknown plies take the name of the first known position", () => {
+test("leading unknown plies are book moves without a name", () => {
+    // After 1. e4 the game is not yet a Sicilian: the name only appears once it is reached.
     const book = computeBook([null, null, "Sicilian"], 3);
     expect(book.lastBookPly).toBe(3);
-    expect(book.openingAt).toEqual([null, "Sicilian", "Sicilian", "Sicilian"]);
+    expect(book.opening).toBe("Sicilian");
+    expect(book.openingAt).toEqual([null, null, null, "Sicilian"]);
     // Three leading unknown plies end the walk before anything is known.
     expect(computeBook([null, null, null, "Sicilian"], 4).lastBookPly).toBe(0);
+});
+
+test("a name holds from the ply it is reached until the next one", () => {
+    const book = computeBook([null, "A", null, "B"], 4);
+    expect(book.lastBookPly).toBe(4);
+    expect(book.openingAt).toEqual([null, null, "A", "A", "B"]);
+    expect(book.opening).toBe("B");
 });
 
 test("book never goes past BOOK.maxPly, plyCount or the names given", () => {

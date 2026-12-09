@@ -5,8 +5,8 @@ export interface BookInfo {
     lastBookPly: number;
     /**
      * Indexed by ply (length N + 1). For 1 <= ply <= lastBookPly: the name of the latest known
-     * opening position at or before that ply, or — if none yet — of the first known one after it.
-     * Null elsewhere.
+     * opening position at or before that ply, or null when no known position has been reached
+     * yet (the game only becomes a named opening later). Null elsewhere.
      */
     openingAt: (string | null)[];
     /** Name at lastBookPly, null when there is no book move. */
@@ -30,11 +30,6 @@ export function computeBook(names: (string | null)[], plyCount: number): BookInf
     for (let ply = 1; ply <= lastBookPly; ply++) {
         latest = names[ply - 1] ?? latest;
         openingAt[ply] = latest;
-    }
-    // Plies before the first known position take the name of that first position.
-    const firstKnown = openingAt.findIndex((name) => name !== null);
-    for (let ply = 1; ply < firstKnown; ply++) {
-        openingAt[ply] = openingAt[firstKnown];
     }
 
     return {
