@@ -67,6 +67,11 @@ export interface ReviewEngine {
      * an empty array when the engine produced no line (callers never send positions without legal
      * moves). Rejects with `ReviewAbortError` when `signal` aborts and with `ReviewEngineError` when
      * the engine fails.
+     *
+     * The queries of one call are searched one after the other, in the order given, by the same
+     * engine process without clearing its hash table in between. The review relies on it: it
+     * sends the positions of a game last-first, so that each search starts from what the engine
+     * found in the position the game went to next.
      */
     analyze(queries: EngineQuery[], options: EngineRunOptions): Promise<EngineLine[][]>;
 }
@@ -139,6 +144,12 @@ export interface ReviewLine {
     /** chessops-form UCI, same length as `san`. */
     uci: string[];
     san: string[];
+    /**
+     * Set by `reconcileGame`: the score and the continuation of this line were taken from the
+     * search of the position the game went to, which looked one ply deeper along this move than
+     * the search of this position did (the two disagreed).
+     */
+    reconciled?: boolean;
 }
 
 export interface PositionAnalysis {
@@ -146,7 +157,12 @@ export interface PositionAnalysis {
     index: number;
     fen: string;
     terminal: Terminal | null;
-    /** Sorted by `multipv`. Empty for terminal positions or when the engine returned nothing. */
+    /**
+     * Sorted by `multipv`, best for the side to move first. Empty for terminal positions or when
+     * the engine returned nothing. Once the engine pass is complete the lines are reconciled with
+     * the searches of the following positions (`reconcileGame`): what is stored, graded and shown
+     * is the reconciled form.
+     */
     lines: ReviewLine[];
     /** White's winning chances, 0-100, with best play (50 for a drawn terminal position). Null when unknown. */
     winWhite: number | null;

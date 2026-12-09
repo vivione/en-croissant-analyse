@@ -806,6 +806,10 @@ async fn collect_search_lines(
 }
 
 /// Runs the searches. `on_position(index, lines)` is called after every position.
+///
+/// All positions go to one engine process, in the order given, and its hash table is never
+/// cleared in between (no `ucinewgame`). The game review depends on this: it sends the positions
+/// of a game last-first, so that each search starts from what the engine found one move later.
 async fn run_position_analysis<F>(
     engine: PathBuf,
     go_mode: &GoMode,

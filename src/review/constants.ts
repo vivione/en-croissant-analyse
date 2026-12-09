@@ -36,10 +36,19 @@ export const LOSS_THRESHOLDS = {
 export const BRILLIANT = {
     /** The move must be best or lose at most this much. */
     maxLoss: 0.02,
-    /** Net material (pawns) the move leaves to be taken. */
+    /** Net material (pawns) the move leaves to be taken when what can be taken is a pawn. */
     minSacrifice: 2,
-    /** Mover's winning chances after the move must be at least this. */
-    minWinAfter: 48,
+    /**
+     * ... and when it is a knight, bishop, rook or queen: a piece given up for less than its
+     * value is a sacrifice from a net loss of 1 (a knight for two pawns, a rook for a bishop and
+     * a pawn).
+     */
+    minPieceSacrifice: 1,
+    /**
+     * Mover's winning chances after the move must be at least this: roughly equal or better. A
+     * sound long-term sacrifice often shows as slightly worse (about -0.5) at review depth.
+     */
+    minWinAfter: 45,
     /** ... and the best other move must not already be completely winning. */
     maxAlternativeWin: 93,
 } as const;
@@ -65,6 +74,15 @@ export const MISS = {
     minOpportunity: 50,
     /** ... without leaving the mover worse (by more than this many points) than before the gift. */
     tolerance: 5,
+} as const;
+
+export const RECONCILE = {
+    /**
+     * Two searches of the same move (the line of the position before it, and the search of the
+     * position after it) that differ by more than this many win-points disagree: the deeper one
+     * then replaces the line's score. Smaller differences are search noise and are left alone.
+     */
+    tolerance: 6,
 } as const;
 
 export const BOOK = {
