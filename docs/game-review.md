@@ -4,7 +4,8 @@ Game Review goes through a finished game the way a coach would. A chess engine (
 any UCI engine you have installed) analyses every position of the main line, every move gets a
 grade (brilliant, great, best, excellent, good, book, forced, inaccuracy, mistake, miss or
 blunder), each side gets an accuracy score, and an optional AI coach writes a short explanation
-of every move: what it does or misses, and what would have been better.
+of every move that was a choice (a forced move gets none): what it does or misses, and what would
+have been better.
 
 This page is for users who want to know what the grades mean and for contributors who work on
 the code. Everything described here lives in `src/review/` (the core), `src/utils/review/` (the
@@ -13,12 +14,22 @@ glue to the app) and `scripts/harness/` (a command-line runner).
 ## Using it
 
 Open a game, go to the **Review** tab of the side panel and start the review. The engine needs a
-few seconds per position; grades, accuracy and the evaluation graph appear as soon as the engine
-has been through the whole game, and the coach's comments follow one by one.
+few seconds per position. The evaluation graph fills in while it works (from the last move back
+to the first); grades and accuracy appear as soon as the engine has been through the whole game,
+and the coach's comments follow one by one. Standard chess and Chess960 games can be reviewed,
+also from a set-up position; other variants cannot.
 
 The coach is optional. Without an API key, or with the coach switched off, the review still grades
 every move, computes the accuracy and shows the engine's lines; only the written explanations are
 missing.
+
+**The coach uses a paid service unless you run the model yourself.** With Anthropic or OpenAI,
+every review is billed to your API account: one request per move at least (more on important
+moves, where the coach may check ideas with the engine or be asked to correct itself) and one for
+the summary, so a 40-move game makes about a hundred requests. **Review again**, **Explain the
+moves**, **Retry** and **Test connection** send new requests. The default model, Claude Opus, is
+the most capable and the most expensive; Sonnet or Haiku cost less. The token counts shown under
+the summary are what the review used.
 
 The coach is configured under **Settings → AI Coach**:
 
@@ -250,11 +261,14 @@ The first rule that applies wins.
    is graded by the rules below.
 2. **Forced**: it was the only legal move.
 3. **No grade**: the engine data needed to judge the move is missing.
-4. **Brilliant**: a sound sacrifice. The move leaves material to be taken (at least two pawns'
-   worth when what can be taken is a pawn; a knight, bishop, rook or queen given up for less than
-   its value, from a net loss of one pawn); it is the best move or loses at most 0.02; the
-   mover's winning chances afterwards are at least 45 %; and the best other move did not already
-   win anyway (at most 93 %).
+4. **Brilliant**: a sound sacrifice that had to be found. The move leaves material to be taken
+   (at least two pawns' worth; or a knight, bishop, rook or queen given up for less than its
+   value, from a net loss of one pawn: a knight for two pawns, a rook for a bishop and a pawn. A
+   piece that is simply traded back with a pawn lost does not count, nor does a pawn that
+   promotes and is taken); it is the engine's first choice, at least 2 points ahead of the best
+   other move; the mover's winning chances afterwards are at least 45 %; and the best other move
+   did not already win anyway (at most 93 %). Giving material away where other moves do as well,
+   such as a rook thrown in for an ending that was drawn anyway, is not brilliant.
 5. **Great**: the only good move. It is the engine's first choice, the best other move is at
    least 10 points worse, the mover had at least 35 %, and the move is not an obvious one (not a
    recapture, not a mate, not simply winning material, not saving a piece that was about to be
@@ -275,18 +289,18 @@ further than ply 40. The opening name shown is the latest known position at or b
 
 All the numbers live in `src/review/constants.ts`:
 
-| Constant             | Value                                                                                   | Meaning                                                  |
-| -------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| `WIN_CHANCE_K`       | 0.00368208                                                                              | Slope of the winning-chances curve                       |
-| `CP_CEILING`         | 1000                                                                                    | Centipawns are clamped to ±this                          |
-| `LOSS_THRESHOLDS`    | excellent 0.02, good 0.05, inaccuracy 0.10, mistake 0.20                                | Upper bounds of each band; above is a blunder            |
-| `BRILLIANT`          | maxLoss 0.02, minSacrifice 2, minPieceSacrifice 1, minWinAfter 45, maxAlternativeWin 93 | Brilliant rule                                           |
-| `GREAT`              | minGap 10, minWin 35, obviousCaptureSee 2                                               | Great rule                                               |
-| `MISS`               | minPreviousLoss 0.10, minLoss 0.10, minOpportunity 50, tolerance 5                      | Miss rule                                                |
-| `BOOK`               | maxPly 40, maxGap 2, maxLoss 0.10                                                       | Opening theory                                           |
-| `RECONCILE`          | tolerance 5                                                                             | Points two searches may differ before the later one wins |
-| `MAIN_PASS`          | minHashMb 128                                                                           | Smallest hash table of the engine pass                   |
-| `DOSSIER_LINE_PLIES` | brief 6, deep 10                                                                        | Length of the engine lines shown to the coach            |
+| Constant             | Value                                                                                             | Meaning                                                  |
+| -------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| `WIN_CHANCE_K`       | 0.00368208                                                                                        | Slope of the winning-chances curve                       |
+| `CP_CEILING`         | 1000                                                                                              | Centipawns are clamped to ±this                          |
+| `LOSS_THRESHOLDS`    | excellent 0.02, good 0.05, inaccuracy 0.10, mistake 0.20                                          | Upper bounds of each band; above is a blunder            |
+| `BRILLIANT`          | maxLoss 0.02, minSacrifice 2, minPieceSacrifice 1, minWinAfter 45, maxAlternativeWin 93, minGap 2 | Brilliant rule                                           |
+| `GREAT`              | minGap 10, minWin 35, obviousCaptureSee 2                                                         | Great rule                                               |
+| `MISS`               | minPreviousLoss 0.10, minLoss 0.10, minOpportunity 50, tolerance 5                                | Miss rule                                                |
+| `BOOK`               | maxPly 40, maxGap 2, maxLoss 0.10                                                                 | Opening theory                                           |
+| `RECONCILE`          | tolerance 5                                                                                       | Points two searches may differ before the later one wins |
+| `MAIN_PASS`          | minHashMb 128                                                                                     | Smallest hash table of the engine pass                   |
+| `DOSSIER_LINE_PLIES` | brief 6, deep 10                                                                                  | Length of the engine lines shown to the coach            |
 
 ## The coach
 
@@ -299,7 +313,8 @@ the move and the line the engine expects after the move that was played, each pl
 move with what is captured along it and the material balance at the end, and the moves before and
 after it in the game. The system prompt tells the model to explain the move from these facts and
 to answer with a JSON object: a headline, an explanation, up to three alternatives and up to
-three chess themes.
+three chess themes. The request for the game summary holds the players, the result, the moves of
+the game, each side's accuracy and grades, how the winning chances moved, and the key moments.
 
 ### Two tiers
 
@@ -343,7 +358,8 @@ moment, for example in one rate-limit burst, that counts as one failure. A stopp
 the comments it already wrote; the remaining moves are marked as skipped and can be retried.
 
 Token usage is counted per comment and for the whole review (input, output, cache reads and cache
-writes, and the number of requests).
+writes, and the number of requests), and shown under the summary. See "Using it" for what a
+review costs with a paid provider.
 
 ## Providers
 
@@ -383,9 +399,9 @@ needs a lower **Maximum answer length**; when a request does not fit, the error 
 ### Network access
 
 For the coach, the app only talks to `api.anthropic.com`, `api.openai.com`, `localhost` /
-`127.0.0.1`, and the one address you configure as base URL. That address is not in the app's
-static allow-list; it is added to the allowed network scope at run time, when the coach is set up
-for that address.
+`127.0.0.1`, and the address you configure as base URL. That address is not in the app's static
+allow-list; it is added to the allowed network scope at run time, when the coach is set up for
+it, and each address the coach has been set up for stays allowed until the app is restarted.
 
 ## The harness
 

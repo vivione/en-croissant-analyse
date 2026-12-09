@@ -45,6 +45,10 @@ The following steps will get you setup to contribute changes to this repo:
 
 - Runs all tests, generating a report
 
+`pnpm run review:harness`
+
+- Runs the game review from the command line against a real Stockfish, outside `pnpm test` (see [docs/game-review.md](./docs/game-review.md))
+
 `pnpm format`
 
 - Formats the project according to the project guidelines

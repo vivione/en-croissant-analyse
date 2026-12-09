@@ -39,9 +39,10 @@ export const BRILLIANT = {
     /** Net material (pawns) the move leaves to be taken when what can be taken is a pawn. */
     minSacrifice: 2,
     /**
-     * ... and when it is a knight, bishop, rook or queen: a piece given up for less than its
-     * value is a sacrifice from a net loss of 1 (a knight for two pawns, a rook for a bishop and
-     * a pawn).
+     * ... and when it is a knight, bishop, rook or queen whose capture nets the opponent more
+     * than a pawn: a piece given up for less than its value is a sacrifice from a net loss of 1
+     * (a knight for two pawns, a rook for a bishop and a pawn). A piece that is traded back with
+     * a pawn lost is only a pawn down.
      */
     minPieceSacrifice: 1,
     /**
@@ -51,6 +52,13 @@ export const BRILLIANT = {
     minWinAfter: 45,
     /** ... and the best other move must not already be completely winning. */
     maxAlternativeWin: 93,
+    /**
+     * The sacrifice must be the engine's first choice, ahead of the best other move by at least
+     * this many winning-chance points. Material given away where other moves do as well (a rook
+     * thrown in for a dead-drawn ending that was drawn anyway) is not a find. In the reference
+     * games every sacrifice worth the name is ahead by 3 points or more.
+     */
+    minGap: 2,
 } as const;
 
 export const GREAT = {

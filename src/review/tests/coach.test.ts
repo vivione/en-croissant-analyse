@@ -429,7 +429,7 @@ test("correction retry once: a clean second answer is taken", async () => {
     const result = await explainMove({ provider: fake.provider, dossier, options: coachOptions() });
     expect(fake.inputs[1]).toEqual({ user: correctionMessage(["Bg4"], ["h6"]) });
     expect((fake.inputs[1] as { user: string }).user).toBe(
-        "These moves in your answer are not in the request or in your engine checks: Bg4. These alternatives are not among the engine's best moves for the position: h6. Rewrite your answer so that it mentions only moves that appear in the request or in your engine checks, with alternatives taken from the engine's best moves. Answer with the JSON object only.",
+        "These moves in your answer are not in the request or in your engine checks, or cannot be played at the move number you wrote before them (14. is White's move, 14... is Black's): Bg4. These alternatives are not among the engine's best moves for the position: h6. Rewrite your answer so that it mentions only moves that appear in the request or in your engine checks, with alternatives taken from the engine's best moves. Answer with the JSON object only.",
     );
     expect(result.unverified).toEqual([]);
     expect(result.transcript.answer).toBe(GOOD);
@@ -738,6 +738,7 @@ const SUMMARY_DOSSIER: SummaryDossier = {
     },
     series: [{ label: "start", winWhite: 53 }],
     end: "checkmate, White wins",
+    moves: "1. e4 e5 2. Nf3 Nc6 3. Bc4 Nf6 4. Ng5 d5 5. exd5 Nxd5 6. Nxf7 Kxf7",
     keyMoments: [],
     knownMoves: [],
 };
@@ -998,6 +999,23 @@ test("summarizeGame: a pawn move the request names without a number is known", a
     expect(fake.inputs).toHaveLength(1);
 });
 
+test("summarizeGame: a player's name is no source of moves", async () => {
+    // "Qxf7" and "Bxh7" appear in the request only as a name; neither was played.
+    const dossier: SummaryDossier = {
+        ...SUMMARY_WITH_MOVES,
+        info: { white: "Qxf7 Bxh7", black: "bob", result: "1-0" },
+    };
+    expect(renderSummaryDossier(dossier)).toContain("White: Qxf7 Bxh7");
+    const answer = summaryJson("White crashed through with Qxf7 and Bxh7.");
+    const fake = fakeProvider([reply(turn(answer)), reply(turn(answer))]);
+    const result = await summarizeGame({
+        provider: fake.provider,
+        dossier,
+        options: coachOptions(),
+    });
+    expect(result.unverified).toEqual(["Qxf7", "Bxh7"]);
+});
+
 test("summarizeGame: an abort wins over a kept summary", async () => {
     const controller = new AbortController();
     const { result } = summarize(
@@ -1091,7 +1109,7 @@ test("the fixed messages are worded as specified", () => {
         "Rewrite your answer so that it mentions only moves that appear in the request or in your engine checks, with alternatives taken from the engine's best moves. Answer with the JSON object only.",
     );
     expect(correctionMessage(["Bg4", "Qe2"], [])).toMatch(
-        /^These moves in your answer are not in the request or in your engine checks: Bg4, Qe2\. Rewrite/,
+        /^These moves in your answer are not in the request or in your engine checks, or cannot be played at the move number you wrote before them \(14\. is White's move, 14\.\.\. is Black's\): Bg4, Qe2\. Rewrite/,
     );
     expect(probeInputError({ from: "x", moves: "a".repeat(300) })).toBe(
         `Invalid input ${JSON.stringify({ from: "x", moves: "a".repeat(300) }).slice(0, 200)}. Expected {"from": "before" or "after", "moves": ["SAN", ...]} with at most 16 moves, for example {"from": "after", "moves": ["Nxe5", "dxe5"]}.`,

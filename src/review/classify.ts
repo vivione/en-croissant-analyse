@@ -128,7 +128,9 @@ export function classifyMove(input: ClassifyInput): MoveReview {
         winAfter !== null &&
         winAfter >= BRILLIANT.minWinAfter &&
         winAlt !== null &&
-        winAlt <= BRILLIANT.maxAlternativeWin
+        winAlt <= BRILLIANT.maxAlternativeWin &&
+        winBefore !== null &&
+        winBefore - winAlt >= BRILLIANT.minGap
     ) {
         classification = "brilliant";
     } else if (

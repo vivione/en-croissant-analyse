@@ -285,9 +285,12 @@ export async function summarizeGame(args: {
     const { provider, dossier, options, signal } = args;
     throwIfAborted(signal);
     const user = renderSummaryDossier(dossier);
-    // A move of the game is a fact wherever the model got it from; the request adds the moves the
-    // engine preferred at the key moments and whatever the quoted headlines name.
-    const known = [...dossier.knownMoves, ...knownMoveTokens(user)];
+    // The moves of the game, and what the key moments' notes name (the engine's preference or a
+    // quoted headline, read loosely). Not the whole request: a player's name is no source of moves.
+    const known = [
+        ...dossier.knownMoves,
+        ...dossier.keyMoments.flatMap((moment) => knownMoveTokens(moment.note ?? "")),
+    ];
     const conversation = start(provider, {
         system: SUMMARY_SYSTEM_PROMPT,
         output: { name: "game_summary", schema: SUMMARY_SCHEMA },

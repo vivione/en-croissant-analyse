@@ -458,6 +458,41 @@ test("not brilliant: the alternative already wins", () => {
     expect(review.classification).toBe("best");
 });
 
+test("not brilliant: a rook given away in an ending that other moves draw as well", () => {
+    // K+R v K+B is drawn; 50... Rc3 51. Bxc3 is drawn too (insufficient material). Nothing is lost
+    // by the engine's numbers, and nothing is found either.
+    const review = run({
+        fen: "8/8/4k3/8/2r5/8/3BK3/8 b - - 0 50",
+        moves: ["Rc3"],
+        before: [
+            { pv: ["played", "d2c3"], score: cp(0) },
+            { pv: ["e6f5"], score: cp(0) },
+        ],
+        after: [{ pv: ["d2c3"], score: cp(0) }],
+    });
+    expect(review.flags.sacrifice).toBe(true);
+    expect(review.loss).toBe(0);
+    expect(review.classification).toBe("best");
+});
+
+test("brilliant needs the sacrifice to be ahead of the best other move by BRILLIANT.minGap", () => {
+    const graded = (alternative: number) =>
+        run({
+            fen: LEGAL_FEN,
+            moves: ["Nxe5"],
+            before: [
+                { pv: ["played", "d6e5", "d1g4"], score: cp(150) },
+                { pv: ["e1g1"], score: cp(alternative) },
+            ],
+            after: [{ pv: ["d6e5", "d1g4"], score: cp(150) }],
+        });
+    const gap = (alternative: number) => winChance(cp(150)) - winChance(cp(alternative));
+    expect(gap(140)).toBeLessThan(BRILLIANT.minGap);
+    expect(graded(140).classification).toBe("best");
+    expect(gap(120)).toBeGreaterThanOrEqual(BRILLIANT.minGap);
+    expect(graded(120).classification).toBe("brilliant");
+});
+
 test("not brilliant: the sacrifice leaves the mover below BRILLIANT.minWinAfter", () => {
     const review = run({
         fen: LEGAL_FEN,

@@ -26,6 +26,7 @@ En-Croissant is an open-source, cross-platform chess GUI that aims to be powerfu
 
 - Store and analyze your games from [lichess.org](https://lichess.org) and [chess.com](https://chess.com)
 - Multi-engine analysis. Supports all UCI engines
+- Game review: every move graded, an accuracy score for each side, and an optional AI coach (Anthropic or any OpenAI-compatible server, including a local one) that explains the moves. See [docs/game-review.md](docs/game-review.md)
 - Prepare a repertoire and train it with spaced repetition
 - Simple engine and database installation and management
 - Absolute or partial position search in the database

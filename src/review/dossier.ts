@@ -192,10 +192,20 @@ export function buildMoveDossier(args: {
 // Rendering
 // ---------------------------------------------------------------------------------------------
 
+const MAX_HEADER_TEXT = 80;
+
+/**
+ * A header value as the model reads it: "?" and blanks are unknown, and whatever a PGN carries
+ * stays one line of a sensible length (a name is not a place for line breaks or for a text that
+ * every request would repeat).
+ */
 function knownText(value: string | null | undefined): string | null {
     if (typeof value !== "string") return null;
-    const text = value.trim();
-    return text === "" || text === "?" ? null : text;
+    const text = value.replace(/\s+/g, " ").trim();
+    if (text === "" || text === "?") return null;
+    return text.length > MAX_HEADER_TEXT
+        ? `${text.slice(0, MAX_HEADER_TEXT - 1).trimEnd()}…`
+        : text;
 }
 
 function knownRating(value: number | null | undefined): number | null {
@@ -408,7 +418,7 @@ function gameSection(info: GameInfo, opening: string | null): string[] {
     const players = playersLine(info);
     if (players !== null) out.push(players);
     const name = knownText(opening);
-    if (name !== null) out.push(`Opening: ${name}`);
+    if (name !== null) out.push(`Opening of the game: ${name}`);
     return out.length > 0 ? ["GAME", ...out] : [];
 }
 
@@ -485,13 +495,15 @@ export interface SummaryDossier {
     series: { label: string; winWhite: number }[];
     /** "checkmate, White wins" / a drawn ending / White's last percentage; null when unknown. */
     end: string | null;
+    /** The whole main line, numbered ("1. e4 e5 2. Nf3 ..."). */
+    moves: string;
     /** At most 12, in game order. */
     keyMoments: KeyMoment[];
     /**
      * What a summary may name without inventing it: every move of the game (suffixes stripped)
      * and, as piece letter + square, every piece on every square it stood on during the game
      * ("your Bc1 never moved" and "the Kg1" after castling name a piece, not a move). The moves
-     * of the request itself are known too; the validator reads them from its text.
+     * the key moments' notes name are known too; the coach adds them.
      */
     knownMoves: string[];
 }
@@ -604,6 +616,10 @@ export function buildSummaryDossier(args: {
         },
         series: seriesOf(game, positions),
         end: endOf(game, positions),
+        moves: numberedLine(
+            game.rootFen,
+            game.plies.map((ply) => ply.san),
+        ),
         keyMoments,
         knownMoves: summaryKnownMoves(game),
     };
@@ -635,7 +651,8 @@ export function renderSummaryDossier(dossier: SummaryDossier): string {
     const players = playersLine(dossier.info);
     if (players !== null) out.push(players);
     const opening = knownText(dossier.opening);
-    if (opening !== null) out.push(`Opening: ${opening}`);
+    if (opening !== null) out.push(`Opening of the game: ${opening}`);
+    if (dossier.moves !== "") out.push(`Moves: ${dossier.moves}`);
     out.push(sideLine("white", dossier.sides.white));
     out.push(sideLine("black", dossier.sides.black));
     const points = dossier.series.map((point) =>

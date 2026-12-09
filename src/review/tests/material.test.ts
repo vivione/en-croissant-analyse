@@ -303,6 +303,29 @@ test("sacrifice: a rook for a bishop and the recapturing pawn, value 1", () => {
     expect(sac?.capture.see).toBe(4);
 });
 
+test("sacrifice: a knight traded back with a pawn lost is one pawn down, not a sacrifice", () => {
+    // Nc4 Bxc4 dxc4 Nxc4: the knights go off and White has won a pawn (3 - 3 + 1).
+    const { pos, move } = setup("6k1/8/1n6/3pN3/8/3B4/8/6K1 b - - 0 1", "Nc4");
+    const after = pos.clone();
+    after.play(move);
+    const taking = legalCaptures(after).filter((capture) => capture.move.to === move.to);
+    expect(taking.map((capture) => [capture.victim, capture.see])).toEqual([
+        ["knight", 1],
+        ["knight", 1],
+    ]);
+    expect(detectSacrifice(pos, move)).toBe(null);
+});
+
+test("sacrifice: a pawn that promotes and is taken is one pawn lost, not a queen sacrificed", () => {
+    const { pos, move } = setup("3r2k1/2P5/8/8/8/8/8/6K1 w - - 0 1", "c8=Q");
+    const after = pos.clone();
+    after.play(move);
+    expect(
+        legalCaptures(after).map((capture) => [capture.san, capture.victim, capture.see]),
+    ).toEqual([["Rxc8", "queen", 9]]);
+    expect(detectSacrifice(pos, move)).toBe(null);
+});
+
 test("sacrifice: knight takes a defended bishop is an even trade, not a sacrifice", () => {
     const { pos, move } = setup("4k3/8/2p5/3b4/8/4N3/8/4K3 w - - 0 1", "Nxd5");
     expect(see(pos, move)).toBe(0);
