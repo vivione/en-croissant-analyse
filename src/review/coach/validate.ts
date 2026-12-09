@@ -20,18 +20,31 @@ const MOVE_TOKEN = new RegExp(
 // A move number is not glued to a word, and it is not the decimals of an evaluation: the "20." of
 // "-1.20. d5 is weak" and the "5." of "+1,5. Nxf7" number nothing.
 const BEFORE_NUMBER = "(?<![\\p{L}\\p{N}.,])";
+// Between a number and its move there are spaces at most, never a line break: a number that ends
+// a sentence does not number the first move of the next line.
+const GAP = "[ \\t]*";
+// "14." is White's move; "14...", "14..", "14…", "14. ..." and "14 ..." are Black's.
+const NUMBER = `(\\d+)(${GAP}\\.${GAP}(?:\\.{2,3}|…)|${GAP}(?:\\.{2,3}|…)|\\.)`;
 
 /**
  * A bare pawn push counts only right after a move number ("14. e4", "14...e5", "14... e5"):
  * anywhere else "e4" is far more often the name of a square.
  */
 const NUMBERED_PUSH = new RegExp(
-    `${BEFORE_NUMBER}(\\d+)(\\.(?:\\.\\.)?|…)\\s*([a-h][1-8])(?=[+#!?]*(?![\\p{L}\\p{N}=]))`,
+    `${BEFORE_NUMBER}${NUMBER}${GAP}([a-h][1-8])(?=[+#!?]*(?![\\p{L}\\p{N}=]))`,
     "gu",
 );
 
-/** The move number written right before a token: "14. ", "14...", "14… ". */
-const NUMBER_BEFORE = new RegExp(`${BEFORE_NUMBER}(\\d+)(\\.{1,3}|…)\\s*$`, "u");
+/** The move number written right before a token: "14. ", "14...", "14… ", "14. ...". */
+const NUMBER_BEFORE = new RegExp(`${BEFORE_NUMBER}${NUMBER}${GAP}$`, "u");
+
+/**
+ * "The game turned on move 6. Kxf7 was forced": after the word for "move" a number ends a
+ * sentence, it does not number the move that follows. (The languages the coach is offered in
+ * that put the word before the number.)
+ */
+const AFTER_MOVE_WORD =
+    /(?<![\p{L}\p{N}])(?:moves?|coups?|zuge?|jugadas?|movimientos?|mossa|lance|jogada|ruchu?|trekk|hamle|ход[уе]?|хід|ході)[ \t]+$/iu;
 
 /** A move number names the side: "14." is White's move, "14..." and "14…" are Black's. */
 interface MoveNumber {
@@ -49,6 +62,13 @@ function readNumber(digits: string, dots: string): MoveNumber {
     return { fullmoves: Number(digits), black: dots !== "." };
 }
 
+/** The move number that ends `before`, when it is one. */
+function numberAtEnd(before: string): MoveNumber | null {
+    const match = NUMBER_BEFORE.exec(before);
+    if (match === null || AFTER_MOVE_WORD.test(before.slice(0, match.index))) return null;
+    return readNumber(match[1], match[2]);
+}
+
 function normaliseCastling(token: string): string {
     if (token === "0-0-0") return "O-O-O";
     if (token === "0-0") return "O-O";
@@ -64,14 +84,14 @@ export function extractMoveTokens(text: string): string[] {
 function findMoveTokens(text: string): FoundToken[] {
     const found: FoundToken[] = [];
     for (const match of text.matchAll(MOVE_TOKEN)) {
-        const number = NUMBER_BEFORE.exec(text.slice(0, match.index));
         found.push({
             index: match.index,
             token: normaliseCastling(match[0]),
-            number: number ? readNumber(number[1], number[2]) : null,
+            number: numberAtEnd(text.slice(0, match.index)),
         });
     }
     for (const match of text.matchAll(NUMBERED_PUSH)) {
+        if (AFTER_MOVE_WORD.test(text.slice(0, match.index))) continue;
         found.push({
             index: match.index + match[0].length - match[3].length,
             token: match[3],
@@ -216,14 +236,15 @@ export function checkComment(
     for (const san of dossier.knownMoves) known.add(moveKey(san));
     for (const san of extraKnown ?? []) known.add(moveKey(san));
 
-    const text = [
+    // Field by field: a number that ends the headline does not number the explanation's first move.
+    const fields = [
         comment.headline,
         comment.explanation,
         ...alternatives.map((alternative) => alternative.idea),
-    ].join("\n");
+    ];
     const legal = numberedLegality(before);
     const unverified: string[] = [];
-    for (const { token, number } of findMoveTokens(text)) {
+    for (const { token, number } of fields.flatMap(findMoveTokens)) {
         if (unverified.includes(token)) continue;
         const backed = known.has(moveKey(token));
         // A move number makes the token a move, never the name of a standing piece.
@@ -247,6 +268,17 @@ export function checkComment(
 export function checkSummary(summary: GameSummary, known: Iterable<string>): string[] {
     const keys = new Set<string>();
     for (const san of known) keys.add(moveKey(san));
-    const text = [summary.text, ...summary.takeaways].join("\n");
-    return extractMoveTokens(text).filter((token) => !keys.has(moveKey(token)));
+    const tokens = [summary.text, ...summary.takeaways].flatMap(extractMoveTokens);
+    return [...new Set(tokens)].filter((token) => !keys.has(moveKey(token)));
+}
+
+const SQUARE = new RegExp(`${BEFORE}[a-h][1-8](?![\\p{L}\\p{N}])`, "gu");
+
+/**
+ * What a request text makes known, read more loosely than an answer: its move tokens and every
+ * square it names. A headline quoted in the request may name a pawn move without its number
+ * ("d4 was the way to open the centre"), and the summary then writes it with one ("5. d4").
+ */
+export function knownMoveTokens(request: string): string[] {
+    return [...new Set([...extractMoveTokens(request), ...(request.match(SQUARE) ?? [])])];
 }

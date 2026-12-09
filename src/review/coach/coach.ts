@@ -36,7 +36,7 @@ import {
     TRUNCATED_RETRY_MESSAGE,
 } from "./prompts";
 import { COMMENT_SCHEMA, parseComment, parseSummary, SUMMARY_SCHEMA } from "./schema";
-import { checkComment, checkSummary, type CommentCheck, extractMoveTokens } from "./validate";
+import { checkComment, checkSummary, type CommentCheck, knownMoveTokens } from "./validate";
 
 export interface ExplainArgs {
     provider: LlmProvider;
@@ -286,8 +286,8 @@ export async function summarizeGame(args: {
     throwIfAborted(signal);
     const user = renderSummaryDossier(dossier);
     // A move of the game is a fact wherever the model got it from; the request adds the moves the
-    // engine preferred at the key moments.
-    const known = [...dossier.knownMoves, ...extractMoveTokens(user)];
+    // engine preferred at the key moments and whatever the quoted headlines name.
+    const known = [...dossier.knownMoves, ...knownMoveTokens(user)];
     const conversation = start(provider, {
         system: SUMMARY_SYSTEM_PROMPT,
         output: { name: "game_summary", schema: SUMMARY_SCHEMA },
@@ -341,24 +341,31 @@ export async function summarizeGame(args: {
         if (turn.stop === "refusal") return fail(new LlmError("refusal", REFUSAL_MESSAGE));
 
         const cutOff = turn.stop === "max_tokens";
-        const summary = parseSummary(turn.text, {
-            plainText: !cutOff && turn.toolCalls.length === 0 && kept === null,
-        });
+        if (turn.toolCalls.length > 0) {
+            // No tool is offered, but a server that ignores the tool list can still emit a call.
+            // Such a turn is not an answer, and the conversation expects the results of its calls
+            // before any other message: they are the one retry. A cut-off call cannot be answered.
+            if (cutOff) {
+                return fail(
+                    new LlmError("invalid_response", "The model ran out of output tokens."),
+                );
+            }
+            if (retryUsed) break;
+            retryUsed = true;
+            input = {
+                toolResults: turn.toolCalls.map((call) => ({
+                    id: call.id,
+                    content: `Unknown tool "${call.name}".`,
+                    isError: true,
+                })),
+            };
+            continue;
+        }
+        const summary = parseSummary(turn.text, { plainText: !cutOff && kept === null });
         if (summary === null) {
             if (retryUsed) break;
             retryUsed = true;
-            // No tool is offered, but a server that ignores the tool list can still emit a call;
-            // the conversation then expects results before any other message.
-            input =
-                turn.toolCalls.length > 0 && !cutOff
-                    ? {
-                          toolResults: turn.toolCalls.map((call) => ({
-                              id: call.id,
-                              content: `Unknown tool "${call.name}".`,
-                              isError: true,
-                          })),
-                      }
-                    : { user: cutOff ? TRUNCATED_RETRY_MESSAGE : JSON_RETRY_MESSAGE };
+            input = { user: cutOff ? TRUNCATED_RETRY_MESSAGE : JSON_RETRY_MESSAGE };
             continue;
         }
 

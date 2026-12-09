@@ -3,7 +3,13 @@ import { parseSan } from "chessops/san";
 import type { NormalMove } from "chessops/types";
 import { makeUci } from "chessops/util";
 import { expect, test } from "vitest";
-import { checkComment, checkSummary, extractMoveTokens, moveKey } from "../coach/validate";
+import {
+    checkComment,
+    checkSummary,
+    extractMoveTokens,
+    knownMoveTokens,
+    moveKey,
+} from "../coach/validate";
 import { classifyMove } from "../classify";
 import { buildMoveDossier, type MoveDossier } from "../dossier";
 import { analysedPosition, buildReviewGame, parsePosition, positionFen } from "../game";
@@ -105,12 +111,17 @@ test("the decimals of an evaluation are not a move number", () => {
     expect(extractMoveTokens("The evaluation drops to -1.20. d5 becomes weak.")).toEqual([]);
     expect(extractMoveTokens("L'évaluation passe à +0,35. e4 reste une case forte.")).toEqual([]);
     const d = friedLiver("deep");
-    // "5." would be Black's reviewed move number here; Nxf7 is White's move in the engine's line.
+    // "6." is the number of White's reply here, and Kxf7 is Black's move in the engine's line:
+    // read as "6. Kxf7" it would be an illegal move of the wrong side.
     expect(
-        checkComment(comment("White is better by +1.5. Nxf7 is the threat."), d).unverified,
+        checkComment(comment("White is better by +1.6. Kxf7 is then forced."), d).unverified,
     ).toEqual([]);
-    expect(checkComment(comment("Les Blancs ont +1,5. Nxf7 est la menace."), d).unverified).toEqual(
-        [],
+    expect(
+        checkComment(comment("Les Blancs ont +1,6. Kxf7 est alors forcé."), d).unverified,
+    ).toEqual([]);
+    // The same text with a real move number is the wrong-side move it looks like.
+    expect(checkComment(comment("White is better; 6. Kxf7 is then forced."), d).unverified).toEqual(
+        ["Kxf7"],
     );
 });
 
@@ -205,6 +216,52 @@ test("a numbered move must suit its side and position, even when its moveKey is 
     ).toEqual([]);
     // The reply to an alternative counts as the reply.
     expect(checkComment(comment("5...Na5 6. Bb5+ c6 was safer."), d).unverified).toEqual([]);
+    // Also when it is legal only after that alternative: after the move played (5...Nxd5) there
+    // is no pawn left on d5 to take on c6, after 5...b5 there is.
+    expect(checkComment(comment("5...b5 6. dxc6 was the critical test."), d).unverified).toEqual(
+        [],
+    );
+});
+
+test("a number makes a token a move even where a piece stands on that square", () => {
+    const d = friedLiver("deep");
+    // Black's queen stands on d8: named without a number it is a piece, with one it is a move
+    // that no line contains (the number is neither the reviewed move's nor the reply's, so only
+    // this rule can flag it).
+    expect(checkComment(comment("Your Qd8 stayed at home."), d).unverified).toEqual([]);
+    expect(checkComment(comment("Later 9...Qd8 regroups."), d).unverified).toEqual(["Qd8"]);
+});
+
+test("a number that ends a sentence or a field does not number the next move", () => {
+    const d = friedLiver("deep");
+    // Kxf7 is Black's move in the engine's line; "6." is the number of White's reply.
+    const flagged = (headline: string, explanation: string) =>
+        checkComment({ headline, explanation, alternatives: [], concepts: [] }, d).unverified;
+    expect(flagged("Everything turned on move 6.", "Kxf7 is then forced after Nxf7.")).toEqual([]);
+    expect(flagged("Lost.", "The game turned on move 6. Kxf7 was then forced.")).toEqual([]);
+    expect(flagged("Lost.", "Black must look at move 6.\nKxf7 is the forced reply.")).toEqual([]);
+    expect(flagged("Perdu.", "Tout se joue au coup 6. Kxf7 est alors forcé.")).toEqual([]);
+    expect(flagged("Lost.", "A line break is not a gap: 6.\nKxf7 is forced.")).toEqual([]);
+    // An idea is a field of its own too.
+    expect(
+        checkComment(
+            comment("The knight was needed on move 6.", [
+                { move: "Na5", idea: "Kxf7 never comes." },
+            ]),
+            d,
+        ).unverified,
+    ).toEqual([]);
+});
+
+test("Black's move number may be written with a gap before the dots", () => {
+    const d = friedLiver("deep");
+    // Qf3 is White's move in the engine's line: numbered as Black's fifth it is not legal.
+    for (const text of ["5...Qf3", "5... Qf3", "5. ...Qf3", "5 ...Qf3", "5.. Qf3", "5… Qf3"]) {
+        expect(checkComment(comment(`${text} was the only defence.`), d).unverified).toEqual([
+            "Qf3",
+        ]);
+    }
+    expect(extractMoveTokens("5. ...c6 and 6 ... e5, then 7.. d5")).toEqual(["c6", "e5", "d5"]);
 });
 
 test("a piece named on a square it does not stand on is unverified", () => {
@@ -276,4 +333,13 @@ test("checkSummary lists only the moves that nothing backs", () => {
         [],
     );
     expect(checkSummary({ text: "A quiet game.", takeaways: [] }, [])).toEqual([]);
+});
+
+test("knownMoveTokens reads a request loosely: every square it names may be a pawn move", () => {
+    const request = "- 5. d3 (White, inaccuracy): Too slow: d4 was the way to open the centre.";
+    expect(extractMoveTokens(request)).toEqual(["d3"]);
+    expect(knownMoveTokens(request)).toEqual(["d3", "d4"]);
+    const summary = { text: "On move 5 White played 5. d3 when 5. d4 was the way.", takeaways: [] };
+    expect(checkSummary(summary, extractMoveTokens(request))).toEqual(["d4"]);
+    expect(checkSummary(summary, knownMoveTokens(request))).toEqual([]);
 });

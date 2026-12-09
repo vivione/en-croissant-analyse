@@ -659,6 +659,27 @@ test("summary dossier: known moves are the game's moves and the pieces where the
     expect(new Set(summary.knownMoves).size).toBe(summary.knownMoves.length);
 });
 
+test("summary dossier: a piece that moves on the first ply is known on its starting square", () => {
+    const game = buildReviewGame(INITIAL_FEN, ["Nf3", "Nf6"], {});
+    const summary = buildSummaryDossier({
+        game,
+        positions: [null, null, null],
+        moves: [null, null, null],
+        coach: [null, null, null],
+        stats: {
+            white: { moves: 1, accuracy: null, counts: emptyCounts() },
+            black: { moves: 1, accuracy: null, counts: emptyCounts() },
+        },
+        language: "English",
+        perspective: "both",
+        opening: null,
+    });
+    // "the Ng1 went to f3": the knight stood on g1 only in the starting position.
+    expect(["Ng1", "Nf3", "Ng8", "Nf6"].filter((san) => !summary.knownMoves.includes(san))).toEqual(
+        [],
+    );
+});
+
 test("summary dossier: at most twelve key moments, the largest losses, in game order", () => {
     const moves = "e4 e5 Nf3 Nc6 Bc4 Bc5 c3 Nf6 d3 d6 O-O O-O a4 a5 h3 h6".split(" ");
     const game = buildReviewGame(INITIAL_FEN, moves, {});

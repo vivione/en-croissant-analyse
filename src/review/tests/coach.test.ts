@@ -932,6 +932,72 @@ test("summarizeGame: the one retry is not followed by a correction", async () =>
     expect(summary.unverified).toEqual(["Qh5"]);
 });
 
+test("summarizeGame: a tool call nobody offered is answered before anything else", async () => {
+    // First turn: only a tool call. Its results are the one retry; the answer after them is taken.
+    const stray = summarize([
+        reply(calls(["c1", "stockfish_probe", {}])),
+        reply(turn(CLEAN_SUMMARY)),
+    ]);
+    const summary = await stray.result;
+    expect(stray.fake.inputs[1]).toEqual({
+        toolResults: [{ id: "c1", content: 'Unknown tool "stockfish_probe".', isError: true }],
+    });
+    expect(summary.transcript.answer).toBe(CLEAN_SUMMARY);
+    expect(summary.usage.requests).toBe(2);
+
+    // A turn that calls a tool is not an answer, even when it also carries readable JSON: no
+    // user message may follow an unanswered call.
+    const both = summarize([
+        reply(
+            turn(INVENTED_SUMMARY, {
+                stop: "tool_use",
+                toolCalls: [{ id: "c2", name: "x", input: {} }],
+            }),
+        ),
+        reply(turn(CLEAN_SUMMARY)),
+    ]);
+    await both.result;
+    expect(both.fake.inputs[1]).toEqual({
+        toolResults: [{ id: "c2", content: 'Unknown tool "x".', isError: true }],
+    });
+
+    // After a kept summary the retry is spent: a tool call ends the exchange with the kept one.
+    const late = summarize([
+        reply(turn(INVENTED_SUMMARY)),
+        reply(calls(["c3", "stockfish_probe", {}])),
+    ]);
+    const kept = await late.result;
+    expect(kept.unverified).toEqual(["Qh5"]);
+    expect(late.fake.inputs).toHaveLength(2);
+
+    // A cut-off call cannot be answered at all.
+    const cut = summarize([
+        reply(turn("", { stop: "max_tokens", toolCalls: [{ id: "c4", name: "x", input: {} }] })),
+    ]);
+    expect((await rejection(cut.result)).kind).toBe("invalid_response");
+    expect(cut.fake.inputs).toHaveLength(1);
+});
+
+test("summarizeGame: a pawn move the request names without a number is known", async () => {
+    const dossier: SummaryDossier = {
+        ...SUMMARY_WITH_MOVES,
+        keyMoments: [
+            {
+                ...SUMMARY_WITH_MOVES.keyMoments[0],
+                note: "Too slow: d4 was the way to open the centre.",
+            },
+        ],
+    };
+    const fake = fakeProvider([reply(turn(summaryJson("White should have played 5. d4.")))]);
+    const result = await summarizeGame({
+        provider: fake.provider,
+        dossier,
+        options: coachOptions(),
+    });
+    expect(result.unverified).toEqual([]);
+    expect(fake.inputs).toHaveLength(1);
+});
+
 test("summarizeGame: an abort wins over a kept summary", async () => {
     const controller = new AbortController();
     const { result } = summarize(
