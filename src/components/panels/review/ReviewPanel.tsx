@@ -9,16 +9,24 @@ import {
   Stack,
   Text,
   Tooltip,
+  useMantineTheme,
 } from "@mantine/core";
-import { IconEye, IconEyeOff, IconPlus, IconSettings, IconTrash } from "@tabler/icons-react";
+import {
+  IconCpu,
+  IconEye,
+  IconEyeOff,
+  IconPlus,
+  IconSettings,
+  IconTrash,
+} from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
-import { useAtom } from "jotai";
+import { useAtom, useAtomValue } from "jotai";
 import { useContext, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import { TreeStateContext } from "@/components/common/TreeStateContext";
 import type { ReviewGame } from "@/review/types";
-import { reviewBoardHintsAtom } from "@/state/atoms";
+import { aiCoachOpenAiBaseUrlAtom, aiCoachProviderAtom, reviewBoardHintsAtom } from "@/state/atoms";
 import { useCoachStatus } from "@/utils/review/coachSetup";
 import {
   cancelReview,
@@ -26,8 +34,10 @@ import {
   discardReview,
   retryReviewCoach,
 } from "@/utils/review/controller";
-import { isReviewableVariant } from "@/utils/review/fromTree";
+import { infoFromHeaders, isReviewableVariant } from "@/utils/review/fromTree";
 import { coachOverview } from "./coachOverview";
+import { reviewedOtherPlayers, WRAP_ANYWHERE } from "./display";
+import { RAW } from "./fallbackText";
 import { useReview, useReviewEngine, useReviewTabId, useTreeGameKey } from "./hooks";
 import ReviewChart from "./ReviewChart";
 import ReviewKeyMoments from "./ReviewKeyMoments";
@@ -40,13 +50,16 @@ import ReviewSummary from "./ReviewSummary";
 function ReviewActions() {
   const { t } = useTranslation();
   const tabId = useReviewTabId();
+  const theme = useMantineTheme();
   const [hints, setHints] = useAtom(reviewBoardHintsAtom);
   const [confirmOpen, setConfirmOpen] = useState(false);
   return (
     <Group gap={4} wrap="nowrap">
       <Tooltip label={t("Review.Hints.Toggle")} multiline maw={240}>
+        {/* The app's ActionIcons default to gray, whose "light" variant reads as disabled. */}
         <ActionIcon
           variant={hints ? "light" : "default"}
+          color={hints ? theme.primaryColor : "gray"}
           aria-label={t("Review.Hints.Toggle")}
           aria-pressed={hints}
           onClick={() => setHints(!hints)}
@@ -90,12 +103,27 @@ function ReviewActions() {
   );
 }
 
+/** Host of the OpenAI-compatible server the coach talks to ("" = OpenAI itself). */
+function serverHost(baseUrl: string): string {
+  const trimmed = baseUrl.trim();
+  if (trimmed === "") return "api.openai.com";
+  try {
+    return new URL(trimmed).host;
+  } catch {
+    return trimmed;
+  }
+}
+
 /** Engine failure, coach failures and comments that can still be written. */
-function ReviewAlerts() {
+function ReviewAlerts({ onReviewAgain }: { onReviewAgain?: () => void }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const tabId = useReviewTabId();
   const engineError = useReview((s) => s.engineError);
+  const engineName = useReview((s) => s.meta?.engineName ?? "");
+  const metaProvider = useReview((s) => s.meta?.provider ?? null);
+  const providerSetting = useAtomValue(aiCoachProviderAtom);
+  const baseUrl = useAtomValue(aiCoachOpenAiBaseUrlAtom);
   const coachHalted = useReview((s) => s.coachHalted);
   const running = useReview((s) => s.running);
   const moves = useReview((s) => s.moves);
@@ -132,17 +160,57 @@ function ReviewAlerts() {
     }
   }
 
+  // Which engine failed, and where it is installed: a missing or broken binary is fixed there.
+  const engineLabel = engine !== null ? `${engine.name} (${engine.path})` : engineName;
+  // The server is named after the settings of now (a retry uses them); only while they still
+  // select the provider the review ran with.
+  const server =
+    metaProvider === "openai-compatible" && providerSetting === "openai-compatible"
+      ? serverHost(baseUrl)
+      : null;
+
   return (
     <>
       {engineError !== null && (
         <Alert color="red" variant="light" title={t("Review.Error.Engine")}>
-          <Text size="sm">{engineError}</Text>
+          <Stack gap="xs" align="flex-start">
+            {engineLabel !== "" && (
+              <Text size="sm" style={WRAP_ANYWHERE}>
+                {t("Review.Error.EngineName", { ...RAW, engine: engineLabel })}
+              </Text>
+            )}
+            <Text size="sm" style={WRAP_ANYWHERE}>
+              {engineError}
+            </Text>
+            <Group gap="xs">
+              <Button
+                size="compact-xs"
+                variant="default"
+                leftSection={<IconCpu size="0.8rem" />}
+                onClick={() => navigate({ to: "/engines" })}
+              >
+                {t("Review.Error.ManageEngines")}
+              </Button>
+              {onReviewAgain && (
+                <Button size="compact-xs" variant="default" onClick={onReviewAgain}>
+                  {t("Review.Again")}
+                </Button>
+              )}
+            </Group>
+          </Stack>
         </Alert>
       )}
       {haltedText !== null && (
-        <Alert color="red" variant="light">
+        <Alert color="red" variant="light" title={t("Review.Coach.Halted")}>
           <Stack gap="xs" align="flex-start">
-            <Text size="sm">{haltedText}</Text>
+            <Text size="sm" style={WRAP_ANYWHERE}>
+              {haltedText}
+            </Text>
+            {server !== null && (
+              <Text size="sm" style={WRAP_ANYWHERE}>
+                {t("Review.Coach.Server", { ...RAW, host: server })}
+              </Text>
+            )}
             <Group gap="xs">
               {settingsButton}
               <Button
@@ -194,10 +262,10 @@ function ReviewAlerts() {
 }
 
 /** Everything a review shows; also used, under the start form, for a review that is stale. */
-function ReviewBody() {
+function ReviewBody({ onReviewAgain }: { onReviewAgain?: () => void }) {
   return (
     <Stack gap="sm">
-      <ReviewAlerts />
+      <ReviewAlerts onReviewAgain={onReviewAgain} />
       <ReviewSummary />
       <ReviewChart />
       <ReviewKeyMoments />
@@ -215,12 +283,14 @@ export default function ReviewPanel() {
   const tabId = useReviewTabId();
   const treeStore = useContext(TreeStateContext)!;
   const reviewable = useStore(treeStore, (s) => isReviewableVariant(s.headers));
+  const headers = useStore(treeStore, (s) => s.headers);
   const treeKey = useTreeGameKey();
   const gameKey = useReview((s) => s.gameKey);
   const running = useReview((s) => s.running);
   // Some ply never got its MoveReview: the run was stopped or the engine failed before the end.
   const incomplete = useReview((s) => s.moves.slice(1).some((m) => m === null));
   const game = useReview((s) => s.game);
+  const engineFailed = useReview((s) => s.engineError !== null);
   // Local on purpose: "New review" only swaps the view, nothing is discarded until Start. Tied to
   // the review it was opened on, so that the form closes by itself once a new run begins.
   const [newReviewOf, setNewReviewOf] = useState<ReviewGame | null>(null);
@@ -286,6 +356,8 @@ export default function ReviewPanel() {
       </Stack>
     );
   } else {
+    const otherPlayers =
+      !running && game !== null && reviewedOtherPlayers(game.info, infoFromHeaders(headers));
     content = (
       <Stack gap="sm">
         <Group justify="space-between" wrap="nowrap" gap="xs">
@@ -308,7 +380,24 @@ export default function ReviewPanel() {
           <ReviewActions />
         </Group>
         {running && <ReviewProgress />}
-        {!running && incomplete && !newReview && (
+        {otherPlayers && !newReview && (
+          <Alert color="blue" variant="light" p="xs">
+            <Group gap="xs" justify="space-between" wrap="wrap">
+              <Text size="sm" flex={1} miw={140} style={WRAP_ANYWHERE}>
+                {t("Review.OtherPlayers", {
+                  ...RAW,
+                  white: game?.info.white || t("Fen.White"),
+                  black: game?.info.black || t("Fen.Black"),
+                })}
+              </Text>
+              <Button size="compact-xs" variant="default" onClick={() => setNewReview(true)}>
+                {t("Review.Again")}
+              </Button>
+            </Group>
+          </Alert>
+        )}
+        {/* An engine failure has its own alert, with the same button: not "stopped". */}
+        {!running && incomplete && !engineFailed && !newReview && (
           <Alert color="yellow" variant="light" p="xs">
             <Group gap="xs" justify="space-between" wrap="wrap">
               <Text size="sm" flex={1} miw={140}>
@@ -320,7 +409,11 @@ export default function ReviewPanel() {
             </Group>
           </Alert>
         )}
-        {!running && newReview ? <ReviewStartForm /> : <ReviewBody />}
+        {!running && newReview ? (
+          <ReviewStartForm />
+        ) : (
+          <ReviewBody onReviewAgain={() => setNewReview(true)} />
+        )}
       </Stack>
     );
   }

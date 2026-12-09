@@ -58,7 +58,8 @@ function headerElo(value: number | null | undefined): number | null {
     return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
 }
 
-function infoFromHeaders(headers: GameHeaders): GameInfo {
+/** The game information a review records, from the tree's headers ("?" and blanks are unknown). */
+export function infoFromHeaders(headers: GameHeaders): GameInfo {
     return {
         white: headerText(headers.white),
         black: headerText(headers.black),

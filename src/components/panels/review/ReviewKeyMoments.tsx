@@ -3,6 +3,7 @@ import { IconChevronLeft, IconChevronRight } from "@tabler/icons-react";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { keyMoments } from "@/review/stats";
+import { WRAP_ANYWHERE } from "./display";
 import { numberedSan } from "./fallbackText";
 import { GradeIcon } from "./gradeMeta";
 import { useCurrentReviewPly, useGoToPly, useReview } from "./hooks";
@@ -77,7 +78,7 @@ export default function ReviewKeyMoments() {
                 {numberedSan(played, played.san)}
               </Text>
               {headline && (
-                <Text size="sm" c="dimmed" lineClamp={2}>
+                <Text size="sm" c="dimmed" lineClamp={2} style={WRAP_ANYWHERE}>
                   {headline}
                 </Text>
               )}

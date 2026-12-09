@@ -18,7 +18,7 @@ import { Trans, useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import type { GoMode } from "@/bindings";
 import { TreeStateContext } from "@/components/common/TreeStateContext";
-import { coachUnavailableLabel } from "@/components/settings/AICoachSettings";
+import { coachProviderLabel, coachUnavailableLabel } from "@/components/settings/AICoachSettings";
 import { enginesAtom, type ReviewSettings, reviewSettingsAtom, sessionsAtom } from "@/state/atoms";
 import type { LocalEngine } from "@/utils/engines";
 import { useCoachStatus } from "@/utils/review/coachSetup";
@@ -141,10 +141,7 @@ export default function ReviewStartForm() {
     );
   }
 
-  const providerLabel =
-    coach.providerId === "anthropic"
-      ? t("Settings.AICoach.Provider.Anthropic")
-      : t("Settings.AICoach.Provider.OpenAI");
+  const providerLabel = coachProviderLabel(t, coach.providerId);
 
   return (
     <Stack gap="sm">

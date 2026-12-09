@@ -1,13 +1,17 @@
 import { Badge, Box, Group, Stack, Text, Tooltip, UnstyledButton } from "@mantine/core";
+import { useAtomValue } from "jotai";
 import { useContext, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import MoveCell from "@/components/common/MoveCell";
 import { TreeStateContext } from "@/components/common/TreeStateContext";
 import { formatEval } from "@/review/score";
+import { moveNotationTypeAtom } from "@/state/atoms";
 import type { CoachAlternative, EngineScore, ReviewLine } from "@/review/types";
 import { pathOfPly } from "@/utils/review/fromTree";
+import { addPieceSymbol } from "@/utils/annotation";
 import { lineClick } from "@/utils/review/reviewNav";
+import { WRAP_ANYWHERE } from "./display";
 import { useReview, useReviewStoreApi } from "./hooks";
 
 /** Plies of a line shown before the "…" toggle. */
@@ -95,6 +99,8 @@ function LineRow({
   const game = useReview((s) => s.game);
   const treeMatch = useReview((s) => s.treeMatch);
   const fen = useReview((s) => s.positions[index]?.fen ?? null);
+  // Blocked moves are plain text: written the way MoveCell writes the clickable ones.
+  const symbols = useAtomValue(moveNotationTypeAtom) === "symbols";
   if (game === null || fen === null) return null;
 
   const { white, moveNumber } = fenTurn(fen);
@@ -144,12 +150,12 @@ function LineRow({
                   />
                 ) : stale ? (
                   <Text span size="sm" px={4} c="dimmed">
-                    {san}
+                    {symbols ? addPieceSymbol(san) : san}
                   </Text>
                 ) : (
                   <Tooltip label={t("Review.Lines.EndOfGame")} multiline maw={240}>
                     <Text span size="sm" px={4} c="dimmed">
-                      {san}
+                      {symbols ? addPieceSymbol(san) : san}
                     </Text>
                   </Tooltip>
                 )}
@@ -166,7 +172,7 @@ function LineRow({
         </Group>
       </Group>
       {idea !== "" && (
-        <Text size="xs" c="dimmed" pl={4}>
+        <Text size="xs" c="dimmed" pl={4} style={WRAP_ANYWHERE}>
           {idea}
         </Text>
       )}

@@ -70,8 +70,9 @@ the tab into an analysis tab, opens the Review panel and starts the review strai
 - A graph of White's winning chances, with dots on the key moments (brilliant, great, miss,
   mistake and blunder moves). Clicking the graph goes to that move.
 - The list of key moments, with buttons to go to the previous and the next one.
-- The selected move: its grade, the mover's winning chances and the evaluation before and after
-  it, the coach's comment (or a short sentence written from the engine data when there is no
+- The selected move: its grade, the mover's winning chances and the evaluation (always from
+  White's side: + favours White) before and after it — one value each when the move lost
+  nothing measurable — the coach's comment (or a short sentence written from the engine data when there is no
   comment), the engine's best lines in the position before the move ("What you could have
   played", with the coach's idea for the alternatives it discussed), and the engine's line after
   the move that was played. A warning sign next to a comment means the coach named a move that
@@ -87,7 +88,13 @@ the tab into an analysis tab, opens the Review panel and starts the review strai
 If you edit the main line of the game after a review, the panel says that the review is for a
 different sequence of moves and offers to review the game again; the old review stays visible
 below the form until you start. A review that was stopped before the engine finished is shown
-with a warning and is not saved.
+with a warning and is not saved; when the engine itself failed, the panel names it and links to
+the Engines page.
+
+Saved reviews are found by the moves of the game. Another game with exactly the same moves (the
+same game imported with other player names, for instance) therefore opens the same review: the
+panel shows the players of the game on the board, and says when the review was made for other
+players, whose names the coach's comments may use, with a button to review the game again.
 
 ### Marks on the board and in the notation
 

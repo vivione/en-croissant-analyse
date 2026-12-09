@@ -69,7 +69,19 @@ export function resolveCoachLanguage(setting: string): string {
     return sameLanguage?.english ?? "English";
 }
 
-export type CoachUnavailable = "disabled" | "missing-key" | "missing-model";
+export type CoachUnavailable = "disabled" | "missing-key" | "missing-model" | "invalid-base-url";
+
+/** Empty (OpenAI itself), or an absolute http(s) URL. */
+export function isValidBaseUrl(value: string): boolean {
+    const trimmed = value.trim();
+    if (trimmed === "") return true;
+    try {
+        const url = new URL(trimmed);
+        return url.protocol === "http:" || url.protocol === "https:";
+    } catch {
+        return false;
+    }
+}
 
 /**
  * What the settings say. Cheap and synchronous: nothing is built. (Named `CoachAvailability`, not
@@ -131,6 +143,9 @@ function availabilityOf(s: CoachSettings): CoachAvailability {
         unavailable = "disabled";
     } else if (providerId === "anthropic") {
         if (text(s.anthropicKey) === "") unavailable = "missing-key";
+    } else if (!isValidBaseUrl(text(s.openAiBaseUrl))) {
+        // Sending requests to a typo would only come back as "could not reach the server".
+        unavailable = "invalid-base-url";
     } else if (model === "") {
         unavailable = "missing-model";
     } else if (text(s.openAiBaseUrl) === "" && text(s.openAiKey) === "") {
@@ -286,6 +301,7 @@ export async function readCoachSetup(): Promise<CoachSetup> {
 export async function listCoachModels(): Promise<string[]> {
     const settings = readSettings();
     const baseURL = text(settings.openAiBaseUrl);
+    if (!isValidBaseUrl(baseURL)) throw unavailableError("invalid-base-url");
     await allowOrigin(baseURL);
     const { listOpenAICompatibleModels } = await import("@/review/coach/providers");
     return listOpenAICompatibleModels({
@@ -306,6 +322,11 @@ function unavailableError(reason: CoachUnavailable): LlmError {
             return new LlmError("auth", "No API key is set for the selected provider.");
         case "missing-model":
             return new LlmError("bad_request", "No model is set for the OpenAI-compatible server.");
+        case "invalid-base-url":
+            return new LlmError(
+                "bad_request",
+                "The base URL is not a full http:// or https:// address.",
+            );
     }
 }
 

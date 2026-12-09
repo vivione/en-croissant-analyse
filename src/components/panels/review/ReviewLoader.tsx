@@ -33,6 +33,7 @@ export default function ReviewLoader() {
   const game = useReview((s) => s.game);
   const engineError = useReview((s) => s.engineError);
   const engineErrorSeen = useReview((s) => s.engineErrorSeen);
+  const engineName = useReview((s) => s.meta?.engineName ?? "");
   const ply = useCurrentReviewPly();
 
   // `running` and `gameKey` are dependencies on purpose: a load refused while another review was
@@ -68,13 +69,14 @@ export default function ReviewLoader() {
     if (engineError === null || engineErrorSeen) return;
     notifications.show({
       title: t("Review.Error.Engine"),
-      message: engineError,
+      // Named: the notification can show up while another panel is open.
+      message: engineName !== "" ? `${engineName}: ${engineError}` : engineError,
       color: "red",
       icon: <IconX />,
     });
     // In the store, not in this component: it remounts on every tab switch.
     api.getState().markEngineErrorSeen();
-  }, [api, engineError, engineErrorSeen, t]);
+  }, [api, engineError, engineErrorSeen, engineName, t]);
 
   return null;
 }

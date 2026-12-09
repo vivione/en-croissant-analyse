@@ -35,6 +35,7 @@ import {
   COACH_MAX_TOKENS_RANGE,
   COACH_PARALLEL_RANGE,
   type CoachUnavailable,
+  isValidBaseUrl,
   listCoachModels,
   testCoachConnection,
   useCoachStatus,
@@ -55,19 +56,16 @@ export function coachUnavailableLabel(t: TFunction, reason: CoachUnavailable): s
       return t("Settings.AICoach.Unavailable.MissingKey");
     case "missing-model":
       return t("Settings.AICoach.Unavailable.MissingModel");
+    case "invalid-base-url":
+      return t("Settings.AICoach.Unavailable.InvalidBaseUrl");
   }
 }
 
-/** Empty, or an absolute http(s) URL. */
-export function isValidBaseUrl(value: string): boolean {
-  const trimmed = value.trim();
-  if (trimmed === "") return true;
-  try {
-    const url = new URL(trimmed);
-    return url.protocol === "http:" || url.protocol === "https:";
-  } catch {
-    return false;
-  }
+/** Label of a coach provider, as in the provider select. */
+export function coachProviderLabel(t: TFunction, provider: AiCoachProvider): string {
+  return provider === "anthropic"
+    ? t("Settings.AICoach.Provider.Anthropic")
+    : t("Settings.AICoach.Provider.OpenAI");
 }
 
 export function AICoachProviderSelect() {
@@ -155,6 +153,7 @@ function AnthropicModelInput() {
 function OpenAiModelInput() {
   const { t } = useTranslation();
   const [model, setModel] = useAtom(aiCoachOpenAiModelAtom);
+  const baseUrlValid = isValidBaseUrl(useAtomValue(aiCoachOpenAiBaseUrlAtom));
   const [models, setModels] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const mounted = useRef(true);
@@ -196,6 +195,7 @@ function OpenAiModelInput() {
             variant="subtle"
             aria-label={t("Settings.AICoach.Model.Refresh")}
             loading={loading}
+            disabled={!baseUrlValid}
             onClick={refresh}
           >
             <IconRefresh size="1rem" />

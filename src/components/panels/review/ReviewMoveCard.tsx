@@ -1,6 +1,7 @@
 import {
   Alert,
   Badge,
+  Box,
   Button,
   Code,
   Collapse,
@@ -14,12 +15,15 @@ import {
 } from "@mantine/core";
 import { IconAlertTriangle, IconChevronDown, IconChevronRight } from "@tabler/icons-react";
 import type { TFunction } from "i18next";
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { formatEval } from "@/review/score";
-import type { CoachEntry, MoveReview, Terminal } from "@/review/types";
+import { useStore } from "zustand";
+import { TreeStateContext } from "@/components/common/TreeStateContext";
+import type { CoachEntry, Terminal } from "@/review/types";
 import { useCoachStatus } from "@/utils/review/coachSetup";
 import { retryReviewCoach } from "@/utils/review/controller";
+import { plyOfPath } from "@/utils/review/fromTree";
+import { moveNumbers, WRAP_ANYWHERE } from "./display";
 import { fallbackComment, numberedSan, RAW } from "./fallbackText";
 import { GRADE_META, GradeIcon, gradeLabel } from "./gradeMeta";
 import {
@@ -46,27 +50,16 @@ function terminalText(t: TFunction, terminal: Terminal): string {
   }
 }
 
-function percent(value: number): string {
-  return `${Math.round(value)}%`;
-}
-
-/** "53% → 34% · +0.35 → -1.20", or one value each when the move played was the engine's choice. */
-function moveNumbers(review: MoveReview): string {
-  const wins = review.playedIsBest ? [review.winBefore] : [review.winBefore, review.winAfter];
-  const evals = review.playedIsBest ? [review.evalBefore] : [review.evalBefore, review.evalAfter];
-  const parts = [
-    wins.flatMap((w) => (w === null ? [] : [percent(w)])).join(" → "),
-    evals.flatMap((e) => (e === null ? [] : [formatEval(e)])).join(" → "),
-  ];
-  return parts.filter((p) => p !== "").join(" · ");
-}
-
 /** The selected move: grade, numbers, the coach's comment and the engine lines. */
 export default function ReviewMoveCard() {
   const { t } = useTranslation();
   const currentPly = useCurrentReviewPly();
   const lastPly = useReview((s) => s.lastPly);
   const goToPly = useGoToPly();
+  const treeStore = useContext(TreeStateContext)!;
+  // A main-line node outside the review is a move added or changed since the review was made,
+  // not a side line.
+  const onMainLine = useStore(treeStore, (s) => plyOfPath(s.position) !== null);
   const displayPly = currentPly ?? lastPly;
 
   return (
@@ -74,7 +67,7 @@ export default function ReviewMoveCard() {
       {currentPly === null && lastPly !== null && (
         <Group justify="space-between" gap="xs" wrap="wrap">
           <Text size="sm" c="dimmed">
-            {t("Review.Exploring")}
+            {onMainLine ? t("Review.NotInReview") : t("Review.Exploring")}
           </Text>
           <Button size="compact-xs" variant="default" onClick={() => goToPly(lastPly)}>
             {t("Review.BackToGame")}
@@ -103,6 +96,7 @@ function MoveDetails({ ply }: { ply: number }) {
   if (played === null) return null;
 
   const grade = review?.classification ?? null;
+  const numbers = review !== null && grade !== null ? moveNumbers(review) : null;
   const alternatives =
     entry?.status === "done" ? (entry.comment?.alternatives ?? undefined) : undefined;
 
@@ -125,9 +119,15 @@ function MoveDetails({ ply }: { ply: number }) {
               </Text>
             )}
           </Group>
-          {review !== null && grade !== null && moveNumbers(review) !== "" && (
+          {numbers !== null && numbers.win !== "" && (
             <Text size="xs" c="dimmed">
-              {t("Review.WinChance")}: {moveNumbers(review)}
+              {played.color === "white" ? t("Review.WinChance.White") : t("Review.WinChance.Black")}
+              : {numbers.win}
+            </Text>
+          )}
+          {numbers !== null && numbers.eval !== "" && (
+            <Text size="xs" c="dimmed">
+              {t("Review.Eval")}: {numbers.eval}
             </Text>
           )}
           {grade === "book" && review?.opening && (
@@ -221,7 +221,9 @@ function CoachBlock({
       return (
         <Alert color="red" variant="light" p="xs">
           <Stack gap={6} align="flex-start">
-            <Text size="sm">{entry.error?.message ?? ""}</Text>
+            <Text size="sm" style={WRAP_ANYWHERE}>
+              {entry.error?.message ?? ""}
+            </Text>
             <Button
               size="compact-xs"
               variant="default"
@@ -239,12 +241,12 @@ function CoachBlock({
       return (
         <Stack gap={6}>
           <Group gap={6} wrap="nowrap" align="flex-start">
-            <Text size="sm" fw={700} style={{ flex: 1 }}>
+            <Text size="sm" fw={700} style={{ ...WRAP_ANYWHERE, flex: 1 }}>
               {comment.headline}
             </Text>
             {entry.unverified.length > 0 && <UnverifiedIcon moves={entry.unverified} />}
           </Group>
-          <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>
+          <Text size="sm" style={{ ...WRAP_ANYWHERE, whiteSpace: "pre-wrap" }}>
             {comment.explanation}
           </Text>
           {comment.concepts.length > 0 && (
@@ -298,7 +300,9 @@ function CoachBlock({
 
   return (
     <Stack gap={6} align="flex-start">
-      <Text size="sm">{fallback}</Text>
+      <Text size="sm" style={WRAP_ANYWHERE}>
+        {fallback}
+      </Text>
       {askable && !running && coachAvailable && (
         <Button size="compact-xs" variant="light" onClick={retry}>
           {t("Review.Coach.Ask")}
@@ -311,17 +315,19 @@ function CoachBlock({
 /** Warning shown when the coach named moves that nothing could check. */
 export function UnverifiedIcon({ moves }: { moves: string[] }) {
   const { t } = useTranslation();
+  const label = t("Review.Coach.Unverified", { ...RAW, moves: moves.join(", ") });
+  // Focusable and named, so that the list of moves is not reserved to mouse users.
   return (
-    <Tooltip
-      multiline
-      maw={260}
-      label={t("Review.Coach.Unverified", { ...RAW, moves: moves.join(", ") })}
-    >
-      <IconAlertTriangle
-        size="1rem"
-        color="var(--mantine-color-yellow-6)"
-        style={{ flexShrink: 0 }}
-      />
+    <Tooltip multiline maw={260} label={label} events={{ hover: true, focus: true, touch: true }}>
+      <Box
+        component="span"
+        role="img"
+        tabIndex={0}
+        aria-label={label}
+        style={{ display: "inline-flex", flexShrink: 0 }}
+      >
+        <IconAlertTriangle size="1rem" color="var(--mantine-color-yellow-6)" aria-hidden />
+      </Box>
     </Tooltip>
   );
 }

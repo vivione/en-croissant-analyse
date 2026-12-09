@@ -13,14 +13,19 @@ import {
 import { IconSettings } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
 import type { TFunction } from "i18next";
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { useStore } from "zustand";
+import { TreeStateContext } from "@/components/common/TreeStateContext";
+import { coachProviderLabel } from "@/components/settings/AICoachSettings";
 import { CLASS_ORDER } from "@/review/constants";
 import type { Color, EngineLimit, MoveClass } from "@/review/types";
 import { useCoachStatus } from "@/utils/review/coachSetup";
 import { retryReviewCoach } from "@/utils/review/controller";
+import { infoFromHeaders } from "@/utils/review/fromTree";
 import { nextPlyWithGrade } from "@/utils/review/reviewNav";
 import { coachOverview } from "./coachOverview";
+import { displayLocale, formatCount, formatDateTime, WRAP_ANYWHERE } from "./display";
 import { RAW } from "./fallbackText";
 import { GRADE_META, GradeIcon, gradeLabel } from "./gradeMeta";
 import {
@@ -29,26 +34,34 @@ import {
   useReview,
   useReviewEngine,
   useReviewTabId,
+  useTreeGameKey,
 } from "./hooks";
 import { UnverifiedIcon } from "./ReviewMoveCard";
 
-function limitText(t: TFunction, limit: EngineLimit): string {
+function limitText(t: TFunction, limit: EngineLimit, locale: string | undefined): string {
   switch (limit.type) {
     case "depth":
       return `${t("GoMode.Depth")} ${limit.value}`;
     case "time":
-      return `${t("GoMode.Time")} ${limit.value.toLocaleString()} ms`;
+      return `${t("GoMode.Time")} ${formatCount(limit.value, locale)} ms`;
     case "nodes":
-      return `${t("GoMode.Nodes")} ${limit.value.toLocaleString()}`;
+      return `${t("GoMode.Nodes")} ${formatCount(limit.value, locale)}`;
   }
 }
 
 function SideCard({ color }: { color: Color }) {
   const { t } = useTranslation();
-  const name = useReview((s) => (color === "white" ? s.game?.info.white : s.game?.info.black));
-  const rating = useReview((s) =>
-    color === "white" ? s.game?.info.whiteElo : s.game?.info.blackElo,
-  );
+  const treeStore = useContext(TreeStateContext)!;
+  const headers = useStore(treeStore, (s) => s.headers);
+  const treeKey = useTreeGameKey();
+  const reviewedInfo = useReview((s) => s.game?.info ?? null);
+  const ofThisGame = useReview((s) => s.gameKey === treeKey);
+  // The review of this game's moves may have been made for another game with the same moves (the
+  // key follows the moves only): the players are the ones on the board. A stale review shown
+  // below the start form keeps its own.
+  const info = ofThisGame ? infoFromHeaders(headers) : reviewedInfo;
+  const name = color === "white" ? info?.white : info?.black;
+  const rating = color === "white" ? info?.whiteElo : info?.blackElo;
   const accuracy = useReview((s) => s.stats?.[color].accuracy ?? null);
   return (
     <Paper withBorder p="xs" miw={0}>
@@ -152,7 +165,7 @@ function CoachSummary() {
           </Text>
           {summary.unverified.length > 0 && <UnverifiedIcon moves={summary.unverified} />}
         </Group>
-        <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>
+        <Text size="sm" style={{ ...WRAP_ANYWHERE, whiteSpace: "pre-wrap" }}>
           {summary.summary.text}
         </Text>
         {summary.summary.takeaways.length > 0 && (
@@ -160,7 +173,7 @@ function CoachSummary() {
             <Text fw={600} size="sm">
               {t("Review.Takeaways")}
             </Text>
-            <List size="sm" spacing={2}>
+            <List size="sm" spacing={2} style={WRAP_ANYWHERE}>
               {summary.summary.takeaways.map((takeaway, i) => (
                 <List.Item key={i}>{takeaway}</List.Item>
               ))}
@@ -183,7 +196,7 @@ function CoachSummary() {
   if (summary?.status === "error") {
     return (
       <Stack gap={6} align="flex-start">
-        <Text size="sm" c="red">
+        <Text size="sm" c="red" style={WRAP_ANYWHERE}>
           {summary.error?.message ?? ""}
         </Text>
         <Button
@@ -238,35 +251,47 @@ function CoachSummary() {
 }
 
 function Footer() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const meta = useReview((s) => s.meta);
   const usage = useReview((s) => s.usage);
+  // The coach line only when the coach took part: a review stopped during the engine pass names
+  // a model that never ran.
+  const coachRan = useReview(
+    (s) => s.usage.requests > 0 || s.summary !== null || s.coach.some((entry) => entry !== null),
+  );
   if (meta === null) return null;
-  const engine = [meta.engineName, limitText(t, meta.limit)].filter((p) => p !== "").join(" · ");
+  const locale = displayLocale(i18n.language);
+  const engine = [meta.engineName, limitText(t, meta.limit, locale)]
+    .filter((p) => p !== "")
+    .join(" · ");
   return (
     <Stack gap={0}>
       <Text size="xs" c="dimmed">
         {engine}
       </Text>
-      {meta.provider !== null && meta.model !== null && (
+      {meta.provider !== null && meta.model !== null && coachRan && (
         <Text size="xs" c="dimmed">
-          {meta.model}
+          {t("Review.Coach.Ready", {
+            ...RAW,
+            provider: coachProviderLabel(t, meta.provider),
+            model: meta.model,
+          })}
         </Text>
       )}
       {usage.requests > 0 && (
         <Text size="xs" c="dimmed">
           {t("Review.Usage", {
             ...RAW,
-            input: usage.inputTokens.toLocaleString(),
-            output: usage.outputTokens.toLocaleString(),
-            cached: usage.cacheReadTokens.toLocaleString(),
-            requests: usage.requests.toLocaleString(),
+            input: formatCount(usage.inputTokens, locale),
+            output: formatCount(usage.outputTokens, locale),
+            cached: formatCount(usage.cacheReadTokens, locale),
+            requests: formatCount(usage.requests, locale),
           })}
         </Text>
       )}
       {meta.savedAt !== null && (
         <Text size="xs" c="dimmed">
-          {t("Review.SavedAt", { ...RAW, date: new Date(meta.savedAt).toLocaleString() })}
+          {t("Review.SavedAt", { ...RAW, date: formatDateTime(meta.savedAt, locale) })}
         </Text>
       )}
     </Stack>
