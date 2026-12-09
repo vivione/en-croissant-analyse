@@ -76,6 +76,18 @@ export const MISS = {
     tolerance: 5,
 } as const;
 
+/** Engine set-up of the pass over the game. */
+export const MAIN_PASS = {
+    /**
+     * Smallest hash table (MB) for the pass. It goes from the last position to the first and
+     * relies on the engine still holding the previous search; with Stockfish's default of 16 MB
+     * part of that is overwritten at review depths and consecutive searches start to contradict
+     * each other again (measured at depth 16 on five sharp games: no contradiction with 128 MB,
+     * a few per game with 16 MB, one of them worth 49 winning-chance points).
+     */
+    minHashMb: 128,
+} as const;
+
 export const RECONCILE = {
     /**
      * Two searches of the same move (the line of the position before it, and the search of the
