@@ -93,8 +93,10 @@ export const RECONCILE = {
      * Two searches of the same move (the line of the position before it, and the search of the
      * position after it) that differ by more than this many win-points disagree: the deeper one
      * then replaces the line's score. Smaller differences are search noise and are left alone.
+     * It is the `good` bound of LOSS_THRESHOLDS in points: a move that the next search would
+     * grade as an inaccuracy or worse never stays the engine's first choice.
      */
-    tolerance: 6,
+    tolerance: 5,
 } as const;
 
 export const BOOK = {

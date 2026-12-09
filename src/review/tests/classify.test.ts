@@ -2,7 +2,7 @@ import { INITIAL_FEN } from "chessops/fen";
 import { makeUci } from "chessops/util";
 import { expect, test } from "vitest";
 import { classifyMove, gradeByLoss } from "../classify";
-import { BOOK, BRILLIANT, LOSS_THRESHOLDS, WIN_CHANCE_K } from "../constants";
+import { BOOK, BRILLIANT, LOSS_THRESHOLDS, RECONCILE, WIN_CHANCE_K } from "../constants";
 import {
     analysedPosition,
     buildReviewGame,
@@ -12,8 +12,16 @@ import {
     terminalAt,
     terminalPosition,
 } from "../game";
-import { winChance } from "../score";
-import type { EngineLine, EngineScore, MoveReview, Terminal } from "../types";
+import { reconcileGame } from "../reconcile";
+import { winChance, winChanceFor } from "../score";
+import type {
+    EngineLine,
+    EngineScore,
+    MoveReview,
+    PositionAnalysis,
+    ReviewGame,
+    Terminal,
+} from "../types";
 
 /** Centipawns whose White winning chances are `win` (inverse of the logistic curve). */
 function cpFor(win: number): number {
@@ -559,4 +567,101 @@ test("brilliant: Opera Game 10. Nxb5, a knight for two pawns that keeps the eval
     expect(review.flags.capture).toBe(true);
     expect(review.flags.sacrifice).toBe(true);
     expect(review.classification).toBe("brilliant");
+});
+
+/** Grades ply 1 of `game` from the positions before and after it. */
+function gradeFirst(game: ReviewGame, positions: (PositionAnalysis | null)[]): MoveReview {
+    return classifyMove({
+        ply: game.plies[0],
+        before: positions[0] as PositionAnalysis,
+        after: positions[1] as PositionAnalysis,
+        previousPly: null,
+        previous: null,
+        isBook: false,
+        opening: null,
+    });
+}
+
+function analysed(game: ReviewGame, index: number, lines: EngineLine[]): PositionAnalysis {
+    const fen = index === 0 ? game.rootFen : game.plies[index - 1].fenAfter;
+    const position = analysedPosition(index, fen, lines);
+    expect(position.lines).toHaveLength(lines.length);
+    return position;
+}
+
+test("reconciled: the refuted first choice is a blunder, not the only good move", () => {
+    const game = buildReviewGame(INITIAL_FEN, ["e4"]);
+    const positions = [
+        analysed(game, 0, [
+            { multipv: 1, depth: 16, score: cp(260), uci: ["e2e4", "e7e5"] },
+            { multipv: 2, depth: 16, score: cp(40), uci: ["d2d4"] },
+            { multipv: 3, depth: 16, score: cp(10), uci: ["c2c4"] },
+        ]),
+        analysed(game, 1, [{ multipv: 1, depth: 16, score: mate(-2), uci: ["e7e5"] }]),
+    ];
+    const raw = gradeFirst(game, positions);
+    expect(raw.playedIsBest).toBe(true);
+    expect(raw.flags.onlyGoodMove).toBe(true);
+    expect(raw.loss).toBe(0);
+
+    const fixed = gradeFirst(game, reconcileGame(game, positions));
+    expect(fixed.playedRank).toBe(3);
+    expect(fixed.playedIsBest).toBe(false);
+    expect(fixed.best).toEqual({ san: "d4", uci: "d2d4" });
+    expect(fixed.winBefore).toBe(winChanceFor(cp(40), "white"));
+    expect(fixed.winAfter).toBe(0);
+    expect(fixed.classification).toBe("blunder");
+});
+
+test("reconciled: an unlisted winning move is the only good move, graded great", () => {
+    // 1. Nf3: quiet, takes nothing, and g1 is not attacked, so no GREAT exclusion applies.
+    const game = buildReviewGame(INITIAL_FEN, ["Nf3"]);
+    const positions = [
+        analysed(game, 0, [
+            { multipv: 1, depth: 16, score: cp(30), uci: ["e2e4"] },
+            { multipv: 2, depth: 16, score: cp(10), uci: ["d2d4"] },
+            { multipv: 3, depth: 16, score: cp(0), uci: ["c2c4"] },
+        ]),
+        analysed(game, 1, [{ multipv: 1, depth: 16, score: cp(450), uci: ["d7d5"] }]),
+    ];
+    const raw = gradeFirst(game, positions);
+    expect(raw.playedRank).toBe(null);
+    expect(raw.playedIsBest).toBe(false);
+    expect(raw.winBefore).toBeCloseTo(52.8, 1);
+    expect(raw.classification).toBe("excellent");
+
+    const fixed = gradeFirst(game, reconcileGame(game, positions));
+    expect(fixed.playedRank).toBe(1);
+    expect(fixed.playedIsBest).toBe(true);
+    expect(fixed.loss).toBe(0);
+    expect(fixed.winBefore).toBe(fixed.winAfter);
+    expect(fixed.best).toEqual({ san: "Nf3", uci: "g1f3" });
+    expect(fixed.flags.onlyGoodMove).toBe(true);
+    expect(fixed.classification).toBe("great");
+});
+
+test("reconciled: a first choice the next search finds an inaccuracy is not shown as best", () => {
+    // The tolerance is the `good` bound in points; with a wider one this loss would stay hidden.
+    expect(RECONCILE.tolerance).toBe(LOSS_THRESHOLDS.good * 100);
+    const game = buildReviewGame(INITIAL_FEN, ["e4"]);
+    // Line 1 promises 60.0 % for 1. e4. The search after it sees 54.5 %: 5.5 points less, and
+    // 5.3 points below the 59.8 % of 1. d4.
+    const positions = [
+        analysed(game, 0, [
+            { multipv: 1, depth: 16, score: cp(110), uci: ["e2e4", "e7e5"] },
+            { multipv: 2, depth: 16, score: cp(108), uci: ["d2d4"] },
+        ]),
+        analysed(game, 1, [{ multipv: 1, depth: 16, score: cp(49), uci: ["e7e5"] }]),
+    ];
+    const raw = gradeFirst(game, positions);
+    expect(raw.playedIsBest).toBe(true);
+    expect(raw.classification).toBe("best");
+
+    const fixed = gradeFirst(game, reconcileGame(game, positions));
+    expect(fixed.playedRank).toBe(2);
+    expect(fixed.playedIsBest).toBe(false);
+    expect(fixed.best).toEqual({ san: "d4", uci: "d2d4" });
+    expect(fixed.loss).toBeGreaterThan(LOSS_THRESHOLDS.good);
+    expect(fixed.loss).toBeLessThan(LOSS_THRESHOLDS.inaccuracy);
+    expect(fixed.classification).toBe("inaccuracy");
 });
