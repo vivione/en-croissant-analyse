@@ -75,8 +75,10 @@ interface Capturer {
 }
 
 /**
- * The least valuable piece of `color` that can capture on `target` under `occupied`. The king
- * only qualifies when the other side has nothing left that attacks the square.
+ * The least valuable piece of `color` that can legally capture on `target` under `occupied`. A
+ * capture that would leave the capturer's own king attacked does not count: a piece pinned to its
+ * king, a king taking a defended piece, or any capture that does not answer a check which an
+ * earlier capture of the exchange gave or uncovered.
  */
 function leastValuableAttacker(
     board: Board,
@@ -85,14 +87,20 @@ function leastValuableAttacker(
     occupied: SquareSet,
 ): Capturer | null {
     const attackers = attackersOf(board, target, color, occupied);
+    const opponent = opposite(color);
+    const king = board.kingOf(color);
     for (const role of EXCHANGE_ORDER) {
-        const square = attackers.intersect(board[role]).first();
-        if (square === undefined) continue;
-        if (role === "king") {
-            const defenders = attackersOf(board, target, opposite(color), occupied.without(square));
-            if (defenders.nonEmpty()) return null;
+        for (const square of attackers.intersect(board[role])) {
+            const kingSquare = role === "king" ? target : king;
+            if (kingSquare !== undefined) {
+                // After the capture the capturer stands on `target` and whatever stood there is
+                // gone, so that square blocks lines but never gives check.
+                const after = occupied.without(square).with(target);
+                const checkers = attackersOf(board, kingSquare, opponent, after).without(target);
+                if (checkers.nonEmpty()) continue;
+            }
+            return { square, role };
         }
-        return { square, role };
     }
     return null;
 }
@@ -155,8 +163,9 @@ function capturedRole(pos: Chess, move: NormalMove): Role | null {
 /**
  * Static exchange evaluation of a legal move: the material (pawn units) the mover ends up
  * winning (> 0) or losing (< 0) on the destination square when both sides then keep capturing
- * there with their least valuable attacker and may stop whenever continuing would lose material.
- * Castling: 0.
+ * there with their least valuable piece that can legally do so, and may stop whenever continuing
+ * would lose material. Only legal captures take part, so the value is what the exchange on that
+ * square really gives; what happens elsewhere on the board is not looked at. Castling: 0.
  */
 export function see(pos: Chess, move: NormalMove): number {
     if (isCastling(pos, move)) return 0;
@@ -178,7 +187,7 @@ export function see(pos: Chess, move: NormalMove): number {
  * Board-only version for "could `attacker` win material by capturing on `target` right now":
  * best result of starting the exchange with their least valuable attacker; 0 when there is no
  * attacker or no enemy piece on the square, never negative (the capture is optional).
- * Ignores pins and whose turn it is.
+ * Ignores whose turn it is; a capture that would expose the capturer's own king does not count.
  */
 export function exchangeGain(board: Board, target: Square, attacker: Color): number {
     const victim = board.get(target);

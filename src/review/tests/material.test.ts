@@ -87,6 +87,34 @@ test("SEE: a pawn promoting inside the exchange counts as a queen", () => {
     expect(see(pos, move)).toBe(2);
 });
 
+test("SEE: a piece pinned to its king does not recapture", () => {
+    // ...Nxd4 cxd4, and the f5 knight cannot take back: Rf1 pins it to the king on f8.
+    const pinned = setup("5k2/8/2n5/5n2/3N4/2P5/8/5R1K b - - 0 1", "Nxd4");
+    expect(see(pinned.pos, pinned.move)).toBe(0);
+    // Without the rook the second knight takes back and Black wins a pawn.
+    const free = setup("5k2/8/2n5/5n2/3N4/2P5/8/7K b - - 0 1", "Ncxd4");
+    expect(see(free.pos, free.move)).toBe(1);
+});
+
+test("SEE: a pinned piece still captures along the line of the pin", () => {
+    // ...Qe5 pins the rook to the king, but the rook can take the queen itself: 9 - 5.
+    const { pos, move } = setup("6k1/8/3p4/7q/8/8/4R3/4K3 b - - 0 1", "Qe5");
+    expect(see(pos, move)).toBe(-4);
+});
+
+test("SEE: a capture that uncovers a check cannot be answered by recapturing", () => {
+    // Rxd5+ opens the a3 bishop's diagonal to f8, so ...exd5 is not legal: the knight is won.
+    const { pos, move } = setup("5knr/8/3Rp3/3n3p/5P2/B3PN1P/P7/2R1K3 w - - 1 27", "Rxd5+");
+    expect(see(pos, move)).toBe(3);
+});
+
+test("SEE: a pin that only appears during the exchange counts", () => {
+    // ...Rc6 Rxc6: the d6 rook has left the a3-f8 diagonal, so the e7 knight is now pinned and
+    // cannot take back. The rook is simply lost.
+    const { pos, move } = setup("5knr/4n3/3Rp3/7p/5P2/B3PN1P/P1r5/R3K3 b Q - 1 25", "Rc6");
+    expect(see(pos, move)).toBe(-5);
+});
+
 test("SEE and moveGain of en passant", () => {
     const alone = setup("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "exd6");
     expect(see(alone.pos, alone.move)).toBe(1);
@@ -139,6 +167,13 @@ test("exchangeGain: optional capture, never negative", () => {
     expect(exchangeGain(king.board, sq("d2"), "white")).toBe(3);
     const guarded = parsePosition("4k3/8/8/8/8/2p5/3n4/4K3 w - - 0 1");
     expect(exchangeGain(guarded.board, sq("d2"), "white")).toBe(0);
+});
+
+test("exchangeGain: a pinned attacker wins nothing", () => {
+    const pinned = parsePosition("5k2/8/8/5n2/3N4/8/8/5R1K w - - 0 1");
+    expect(exchangeGain(pinned.board, sq("d4"), "black")).toBe(0);
+    const free = parsePosition("5k2/8/8/5n2/3N4/8/8/7K w - - 0 1");
+    expect(exchangeGain(free.board, sq("d4"), "black")).toBe(3);
 });
 
 test("legalCaptures: sorted by SEE then victim, queen promotion only", () => {
@@ -208,6 +243,13 @@ test("sacrifice: the mover wins the queen back elsewhere, so it is not one", () 
     // After Nd4 cxd4 the h1 rook takes the h5 queen (SEE 9 >= offer 3).
     const { pos, move } = setup("4k3/8/8/2p4q/8/1N6/8/4K2R w - - 0 1", "Nd4");
     expect(detectSacrifice(pos, move)).toBe(null);
+});
+
+test("sacrifice: a queen that only a pinned knight attacks is not offered", () => {
+    const pinned = setup("5k2/8/8/5n2/8/8/8/3Q1R1K w - - 0 1", "Qd4");
+    expect(detectSacrifice(pinned.pos, pinned.move)).toBe(null);
+    const free = setup("5k2/8/8/5n2/8/8/8/3Q3K w - - 0 1", "Qd4");
+    expect(detectSacrifice(free.pos, free.move)?.value).toBe(9);
 });
 
 test("sacrifice: a pawn left en prise is below the threshold", () => {
