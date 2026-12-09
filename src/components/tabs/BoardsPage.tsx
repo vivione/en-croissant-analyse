@@ -12,12 +12,14 @@ import { activeTabAtom, isCompactLayoutAtom, showTabBarAtom, tabsAtom } from "@/
 import { keyMapAtom } from "@/state/keybinds";
 import { createDebouncedSessionStorage } from "@/state/store/debouncedStorage";
 import { createTreeStore } from "@/state/store/tree";
+import { disposeReview } from "@/utils/review/controller";
 import { createTab, genID, isPersistentGameOrigin, type Tab } from "@/utils/tabs";
 import type { TreeState } from "@/utils/treeReducer";
 import { unwrap } from "@/utils/unwrap";
 import BoardAnalysis from "../boards/BoardAnalysis";
 import BoardGame from "../boards/BoardGame";
 import { TreeStateProvider } from "../common/TreeStateContext";
+import { ReviewTabContext } from "../panels/review/ReviewContext";
 import Puzzles from "../puzzles/Puzzles";
 import { BoardTab } from "./BoardTab";
 import ConfirmChangesModal from "./ConfirmChangesModal";
@@ -78,6 +80,8 @@ export default function BoardsPage() {
           }
         }
         startTransition(() => setTabs((prev) => prev.filter((tab) => tab.value !== value)));
+        // Before the awaits: `unwrap` throws on an error result and would skip it.
+        disposeReview(value);
         unwrap(await commands.killEngines(value));
         await commands.abortGame(`${value}-game`);
       }
@@ -370,13 +374,15 @@ function TabSwitch({ tab }: { tab: Tab }) {
         ))
         .with("analysis", () => (
           <TreeStateProvider id={tab.value}>
-            <Mosaic<ViewId>
-              renderTile={(id) => fullLayout[id]}
-              value={currentLayoutNode}
-              onChange={handleLayoutChange}
-              resize={{ minimumPaneSizePercentage: 0 }}
-            />
-            <BoardAnalysis />
+            <ReviewTabContext.Provider value={tab.value}>
+              <Mosaic<ViewId>
+                renderTile={(id) => fullLayout[id]}
+                value={currentLayoutNode}
+                onChange={handleLayoutChange}
+                resize={{ minimumPaneSizePercentage: 0 }}
+              />
+              <BoardAnalysis />
+            </ReviewTabContext.Provider>
           </TreeStateProvider>
         ))
         .with("puzzles", () => (

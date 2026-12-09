@@ -18,6 +18,7 @@ import {
   IconArrowsExchange,
   IconFileText,
   IconPlus,
+  IconReportAnalytics,
   IconX,
   IconZoomCheck,
 } from "@tabler/icons-react";
@@ -25,7 +26,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import type { Piece } from "chessops";
 import { makeUci, parseUci } from "chessops";
 import { INITIAL_FEN } from "chessops/fen";
-import { useAtom, useAtomValue } from "jotai";
+import { getDefaultStore, useAtom, useAtomValue } from "jotai";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { match } from "ts-pattern";
@@ -53,9 +54,11 @@ import {
   gamePlayer1SettingsAtom,
   gamePlayer2SettingsAtom,
   gameSameTimeControlAtom,
+  tabFamily,
   tabsAtom,
 } from "@/state/atoms";
 import { positionFromFen } from "@/utils/chessops";
+import { requestReviewAutoStart } from "@/utils/review/controller";
 import type { GameHeaders } from "@/utils/treeReducer";
 import { unwrap } from "@/utils/unwrap";
 import EngineLogsView from "../common/EngineLogsView";
@@ -230,6 +233,13 @@ function BoardGame() {
     setTabs((prev) =>
       prev.map((tab) => (tab.value === activeTab ? { ...tab, type: "analysis" } : tab)),
     );
+  }
+
+  function reviewGame() {
+    if (activeTab === null) return;
+    requestReviewAutoStart(activeTab);
+    changeToAnalysisMode();
+    getDefaultStore().set(tabFamily(activeTab), "review");
   }
 
   const [pos, error] = useMemo(() => {
@@ -770,6 +780,15 @@ function BoardGame() {
                     >
                       Analyze
                     </Button>
+                    {gameState === "gameOver" && (
+                      <Button
+                        variant="default"
+                        onClick={reviewGame}
+                        leftSection={<IconReportAnalytics />}
+                      >
+                        {t("Board.Action.Review")}
+                      </Button>
+                    )}
 
                     {hasEngine && (
                       <Button

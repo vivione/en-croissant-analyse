@@ -5,6 +5,7 @@ import {
   IconFileText,
   IconInfoCircle,
   IconNotes,
+  IconReportAnalytics,
   IconTargetArrow,
   IconZoomCheck,
 } from "@tabler/icons-react";
@@ -41,6 +42,8 @@ import AnnotationPanel from "../panels/annotation/AnnotationPanel";
 import DatabasePanel from "../panels/database/DatabasePanel";
 import InfoPanel from "../panels/info/InfoPanel";
 import PracticePanel from "../panels/practice/PracticePanel";
+import ReviewLoader from "../panels/review/ReviewLoader";
+import ReviewPanel from "../panels/review/ReviewPanel";
 import Board from "./Board";
 import BoardControls from "./BoardControls";
 import EditingCard from "./EditingCard";
@@ -159,6 +162,7 @@ function BoardAnalysis() {
       },
     ],
     [keyMap.ANALYSIS_TAB.keys, () => setCurrentTabSelected("analysis")],
+    [keyMap.REVIEW_TAB.keys, () => setCurrentTabSelected("review")],
     [
       keyMap.GENERATE_REPORT.keys,
       (e) => {
@@ -210,6 +214,7 @@ function BoardAnalysis() {
   return (
     <>
       <EvalListener />
+      <ReviewLoader />
       <Portal target="#left" style={{ height: "100%" }}>
         <Board
           practicing={practicing}
@@ -262,6 +267,9 @@ function BoardAnalysis() {
               <Tabs.Tab value="analysis" leftSection={<IconZoomCheck size="1rem" />}>
                 {t("Board.Tabs.Analysis")}
               </Tabs.Tab>
+              <Tabs.Tab value="review" leftSection={<IconReportAnalytics size="1rem" />}>
+                {t("Board.Tabs.Review")}
+              </Tabs.Tab>
               <Tabs.Tab value="database" leftSection={<IconDatabase size="1rem" />}>
                 {t("Board.Tabs.Database")}
               </Tabs.Tab>
@@ -293,6 +301,9 @@ function BoardAnalysis() {
             </Tabs.Panel>
             <Tabs.Panel value="analysis" flex={1} style={{ overflowY: "hidden" }}>
               <AnalysisPanel />
+            </Tabs.Panel>
+            <Tabs.Panel value="review" flex={1} style={{ overflowY: "hidden" }}>
+              <ReviewPanel />
             </Tabs.Panel>
           </Tabs>
         </Paper>
