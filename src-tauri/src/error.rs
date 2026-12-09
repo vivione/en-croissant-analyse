@@ -92,6 +92,12 @@ pub enum Error {
 
     #[error("Analysis cancelled")]
     AnalysisCancelled,
+
+    #[error("Invalid go mode for this analysis")]
+    InvalidGoMode,
+
+    #[error("Invalid address: {0}")]
+    InvalidAddress(String),
 }
 
 impl From<std::io::Error> for Error {

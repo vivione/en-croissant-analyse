@@ -37,6 +37,14 @@ async analyzeGame(id: string, engine: string, goMode: GoMode, options: AnalysisO
     else return { status: "error", error: e  as any };
 }
 },
+async analyzePositions(id: string, engine: string, goMode: GoMode, positions: PositionQuery[], uciOptions: EngineOption[]) : Promise<Result<BestMoves[][], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("analyze_positions", { id, engine, goMode, positions, uciOptions }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async cancelAnalysis(id: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("cancel_analysis", { id }) };
@@ -115,6 +123,19 @@ async getOpeningFromFens(fens: string[]) : Promise<Result<string, string>> {
 async getOpeningFromName(name: string) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_opening_from_name", { name }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Book names for a list of positions: the name of the catalogued opening that reaches the same
+ * position, or `None`. Async because a synchronous command would run on the UI thread, and the
+ * first call builds the lookup table.
+ */
+async getBookNames(fens: string[]) : Promise<Result<(string | null)[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_book_names", { fens }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -488,6 +509,20 @@ async getSoundServerPort() : Promise<Result<number, string>> {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Lets the main window's HTTP plugin reach `<origin>/**`. Idempotent. Returns the origin.
+ * 
+ * The static allow-list in `capabilities/main.json` cannot name an address the user types in
+ * the settings, so only that one origin is added, at run time.
+ */
+async allowLlmOrigin(url: string) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("allow_llm_origin", { url }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -500,6 +535,7 @@ clockUpdateEvent: ClockUpdateEvent,
 databaseProgress: DatabaseProgress,
 gameMoveEvent: GameMoveEvent,
 gameOverEvent: GameOverEvent,
+positionAnalysisEvent: PositionAnalysisEvent,
 progressEvent: ProgressEvent
 }>({
 bestMovesPayload: "best-moves-payload",
@@ -507,6 +543,7 @@ clockUpdateEvent: "clock-update-event",
 databaseProgress: "database-progress",
 gameMoveEvent: "game-move-event",
 gameOverEvent: "game-over-event",
+positionAnalysisEvent: "position-analysis-event",
 progressEvent: "progress-event"
 })
 
@@ -552,6 +589,24 @@ export type PlayerGameInfo = { site_stats_data: SiteStatsData[] }
 export type PlayerQuery = { options: QueryOptions<PlayerSort>; name?: string | null; range?: [number, number] | null }
 export type PlayerSort = "name" | "elo"
 export type PlayersTime = { white: number; black: number; winc: number; binc: number }
+export type PositionAnalysisEvent = { id: string; 
+/**
+ * Index of the position in the `positions` argument.
+ */
+index: number; lines: BestMoves[] }
+export type PositionQuery = { 
+/**
+ * Root FEN.
+ */
+fen: string; 
+/**
+ * UCI moves played from the root.
+ */
+moves?: string[]; 
+/**
+ * Lines wanted for this position (MultiPV). Defaults to 1.
+ */
+multipv?: number | null }
 export type PositionQueryJs = { fen: string; type_: string }
 export type PositionStats = { move: string; total: number; white: number; draw: number; black: number }
 export type ProgressEvent = { id: string; progress: number; finished: boolean }
