@@ -24,6 +24,7 @@ import {
   IconReload,
   IconSearch,
   IconShield,
+  IconSparkles,
   IconVolume,
 } from "@tabler/icons-react";
 import { useLoaderData } from "@tanstack/react-router";
@@ -34,6 +35,8 @@ import posthog from "posthog-js";
 import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  aiCoachEnabledAtom,
+  aiCoachEngineToolsAtom,
   autoPromoteAtom,
   autoSaveAtom,
   defaultPanelTabAtom,
@@ -65,6 +68,16 @@ import {
 } from "@/state/atoms";
 import { keyMapAtom } from "@/state/keybinds";
 import FileInput from "../common/FileInput";
+import {
+  AICoachApiKeyInput,
+  AICoachBaseUrlInput,
+  AICoachLanguageSelect,
+  AICoachMaxParallelInput,
+  AICoachMaxTokensInput,
+  AICoachModelInput,
+  AICoachProviderSelect,
+  AICoachTestButton,
+} from "./AICoachSettings";
 import BoardSelect from "./BoardSelect";
 import ColorControl from "./ColorControl";
 import DimensionToggle from "./DimensionToggle";
@@ -87,7 +100,21 @@ type SettingCategory =
   | "keybinds"
   | "directories"
   | "repertoire"
+  | "aiCoach"
   | "privacy";
+
+const AI_COACH_KEYWORDS = [
+  "ai",
+  "llm",
+  "claude",
+  "anthropic",
+  "openai",
+  "ollama",
+  "coach",
+  "review",
+  "api",
+  "key",
+];
 
 interface SettingItem {
   id: string;
@@ -681,6 +708,87 @@ export default function Page() {
         keywords: ["telemetry", "privacy", "analytics", "tracking"],
         render: () => <TelemetrySwitch />,
       },
+      // AI coach settings
+      {
+        id: "ai-coach-enabled",
+        category: "aiCoach",
+        title: t("Settings.AICoach.Enabled"),
+        description: t("Settings.AICoach.Enabled.Desc"),
+        keywords: AI_COACH_KEYWORDS,
+        render: () => <SettingsSwitch atom={aiCoachEnabledAtom} />,
+      },
+      {
+        id: "ai-coach-provider",
+        category: "aiCoach",
+        title: t("Settings.AICoach.Provider"),
+        description: t("Settings.AICoach.Provider.Desc"),
+        keywords: AI_COACH_KEYWORDS,
+        render: () => <AICoachProviderSelect />,
+      },
+      {
+        id: "ai-coach-api-key",
+        category: "aiCoach",
+        title: t("Settings.AICoach.ApiKey"),
+        description: t("Settings.AICoach.ApiKey.Desc"),
+        keywords: AI_COACH_KEYWORDS,
+        render: () => <AICoachApiKeyInput />,
+      },
+      {
+        id: "ai-coach-base-url",
+        category: "aiCoach",
+        title: t("Settings.AICoach.BaseUrl"),
+        description: t("Settings.AICoach.BaseUrl.Desc"),
+        keywords: [...AI_COACH_KEYWORDS, "url", "server", "local", "vllm", "lm studio"],
+        render: () => <AICoachBaseUrlInput />,
+      },
+      {
+        id: "ai-coach-model",
+        category: "aiCoach",
+        title: t("Settings.AICoach.Model"),
+        description: t("Settings.AICoach.Model.Desc"),
+        keywords: [...AI_COACH_KEYWORDS, "model"],
+        render: () => <AICoachModelInput />,
+      },
+      {
+        id: "ai-coach-max-tokens",
+        category: "aiCoach",
+        title: t("Settings.AICoach.MaxTokens"),
+        description: t("Settings.AICoach.MaxTokens.Desc"),
+        keywords: [...AI_COACH_KEYWORDS, "tokens", "context", "length"],
+        render: () => <AICoachMaxTokensInput />,
+      },
+      {
+        id: "ai-coach-language",
+        category: "aiCoach",
+        title: t("Settings.AICoach.Language"),
+        description: t("Settings.AICoach.Language.Desc"),
+        keywords: [...AI_COACH_KEYWORDS, "language"],
+        render: () => <AICoachLanguageSelect />,
+      },
+      {
+        id: "ai-coach-max-parallel",
+        category: "aiCoach",
+        title: t("Settings.AICoach.MaxParallel"),
+        description: t("Settings.AICoach.MaxParallel.Desc"),
+        keywords: [...AI_COACH_KEYWORDS, "parallel", "concurrency", "requests"],
+        render: () => <AICoachMaxParallelInput />,
+      },
+      {
+        id: "ai-coach-engine-tools",
+        category: "aiCoach",
+        title: t("Settings.AICoach.EngineTools"),
+        description: t("Settings.AICoach.EngineTools.Desc"),
+        keywords: [...AI_COACH_KEYWORDS, "engine", "stockfish", "tools"],
+        render: () => <SettingsSwitch atom={aiCoachEngineToolsAtom} />,
+      },
+      {
+        id: "ai-coach-test",
+        category: "aiCoach",
+        title: t("Settings.AICoach.Test"),
+        description: t("Settings.AICoach.Test.Desc"),
+        keywords: [...AI_COACH_KEYWORDS, "test", "connection"],
+        render: () => <AICoachTestButton />,
+      },
     ],
     [
       t,
@@ -758,6 +866,11 @@ export default function Page() {
         title: t("Settings.Repertoire"),
         description: t("Settings.Repertoire.Desc"),
         icon: <IconBook size="1rem" />,
+      },
+      aiCoach: {
+        title: t("Settings.AICoach"),
+        description: t("Settings.AICoach.Desc"),
+        icon: <IconSparkles size="1rem" />,
       },
       privacy: {
         title: t("Settings.Privacy"),
@@ -901,6 +1014,9 @@ export default function Page() {
             <Tabs.Tab value="repertoire" leftSection={<IconBook size="1rem" />}>
               {t("Settings.Repertoire")}
             </Tabs.Tab>
+            <Tabs.Tab value="aiCoach" leftSection={<IconSparkles size="1rem" />}>
+              {t("Settings.AICoach")}
+            </Tabs.Tab>
             <Tabs.Tab value="privacy" leftSection={<IconShield size="1rem" />}>
               {t("Settings.Privacy")}
             </Tabs.Tab>
@@ -1016,6 +1132,19 @@ export default function Page() {
                     {t("Settings.Repertoire.Desc")}
                   </Text>
                   {renderCategorySettings("repertoire")}
+                </Tabs.Panel>
+
+                <Tabs.Panel value="aiCoach">
+                  <Text size="lg" fw={500} className={classes.title}>
+                    {t("Settings.AICoach")}
+                  </Text>
+                  <Text size="xs" c="dimmed" mt={3}>
+                    {t("Settings.AICoach.Desc")}
+                  </Text>
+                  <Text size="xs" c="dimmed" mt={3} mb="lg">
+                    {t("Settings.AICoach.PrivacyNote")}
+                  </Text>
+                  {renderCategorySettings("aiCoach")}
                 </Tabs.Panel>
 
                 <Tabs.Panel value="privacy">

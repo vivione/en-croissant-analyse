@@ -1,0 +1,320 @@
+import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
+import i18n from "i18next";
+import { getDefaultStore, useAtomValue } from "jotai";
+import { useTranslation } from "react-i18next";
+import { commands } from "@/bindings";
+import { LlmError, type LlmProvider } from "@/review/coach/llm";
+import type { LlmProviderConfig, ProviderTestResult } from "@/review/coach/providers";
+import { DEFAULT_ANTHROPIC_MODEL } from "@/review/coach/providers/models";
+import {
+    type AiCoachProvider,
+    aiCoachAnthropicKeyAtom,
+    aiCoachAnthropicModelAtom,
+    aiCoachEnabledAtom,
+    aiCoachEngineToolsAtom,
+    aiCoachLanguageAtom,
+    aiCoachMaxParallelAtom,
+    aiCoachOpenAiBaseUrlAtom,
+    aiCoachOpenAiKeyAtom,
+    aiCoachOpenAiMaxTokensAtom,
+    aiCoachOpenAiModelAtom,
+    aiCoachProviderAtom,
+} from "@/state/atoms";
+
+// The LLM SDKs are only reached through `import("@/review/coach/providers")` inside the async
+// functions below: Vite then keeps them out of the start-up bundle.
+
+export interface CoachLanguage {
+    code: string;
+    label: string;
+    english: string;
+}
+
+/** The 16 UI locales (codes as in i18next.config.ts), native label + English name. */
+export const COACH_LANGUAGES: readonly CoachLanguage[] = [
+    { code: "en-US", label: "English (US)", english: "English" },
+    { code: "en-GB", label: "English (UK)", english: "British English" },
+    { code: "pt-PT", label: "Português", english: "Portuguese" },
+    { code: "zh-CN", label: "简体中文", english: "Simplified Chinese" },
+    { code: "ru-RU", label: "Русский", english: "Russian" },
+    { code: "uk-UA", label: "Українська", english: "Ukrainian" },
+    { code: "be-BY", label: "Беларуская", english: "Belarusian" },
+    { code: "nb-NO", label: "Norsk bokmål", english: "Norwegian Bokmål" },
+    { code: "pl-PL", label: "Polski", english: "Polish" },
+    { code: "es-ES", label: "Español", english: "Spanish" },
+    { code: "it-IT", label: "Italiano", english: "Italian" },
+    { code: "fr-FR", label: "Français", english: "French" },
+    { code: "tr-TR", label: "Türkçe", english: "Turkish" },
+    { code: "ko-KR", label: "한국어", english: "Korean" },
+    { code: "zh-TW", label: "繁體中文", english: "Traditional Chinese" },
+    { code: "de-DE", label: "Deutsch", english: "German" },
+];
+
+function uiLanguage(): string {
+    return i18n.resolvedLanguage ?? i18n.language ?? "en-US";
+}
+
+/**
+ * "auto" -> current UI language. Returns the English name ("French"); unknown -> "English".
+ * A bare or underscored tag ("fr", "fr_FR") is accepted: the stored UI language can be either.
+ */
+export function resolveCoachLanguage(setting: string): string {
+    const code = (setting === "auto" ? uiLanguage() : setting).replace("_", "-").toLowerCase();
+    const exact = COACH_LANGUAGES.find((l) => l.code.toLowerCase() === code);
+    if (exact) return exact.english;
+    const primary = code.split("-")[0];
+    const sameLanguage = COACH_LANGUAGES.find(
+        (l) => l.code.toLowerCase().split("-")[0] === primary,
+    );
+    return sameLanguage?.english ?? "English";
+}
+
+export type CoachUnavailable = "disabled" | "missing-key" | "missing-model";
+
+/**
+ * What the settings say. Cheap and synchronous: nothing is built. (Named `CoachAvailability`, not
+ * `CoachStatus`: the core already exports a `CoachStatus` type — the status of one coach entry.)
+ */
+export interface CoachAvailability {
+    unavailable: CoachUnavailable | null;
+    providerId: AiCoachProvider;
+    /** e.g. "claude-opus-5-5" — for display. */
+    model: string;
+    /** Clamped 1..8. */
+    concurrency: number;
+    tools: boolean;
+    /** English name. */
+    language: string;
+}
+
+export interface CoachSetup extends CoachAvailability {
+    provider: LlmProvider | null;
+}
+
+interface CoachSettings {
+    enabled: boolean;
+    provider: AiCoachProvider;
+    anthropicKey: string;
+    anthropicModel: string;
+    openAiKey: string;
+    openAiBaseUrl: string;
+    openAiModel: string;
+    openAiMaxTokens: number;
+    language: string;
+    maxParallel: number;
+    tools: boolean;
+}
+
+function clampInt(value: number, min: number, max: number, fallback: number): number {
+    if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+/** Concurrency bounds of the coach; the settings page clamps with the same numbers. */
+export const COACH_PARALLEL_RANGE = { min: 1, max: 8 } as const;
+/** Answer-length bounds for the OpenAI-compatible provider; shared with the settings page. */
+export const COACH_MAX_TOKENS_RANGE = { min: 256, max: 32000 } as const;
+
+function text(value: unknown): string {
+    return typeof value === "string" ? value.trim() : "";
+}
+
+function availabilityOf(s: CoachSettings): CoachAvailability {
+    const providerId: AiCoachProvider =
+        s.provider === "openai-compatible" ? "openai-compatible" : "anthropic";
+    const model =
+        providerId === "anthropic"
+            ? text(s.anthropicModel) || DEFAULT_ANTHROPIC_MODEL
+            : text(s.openAiModel);
+    let unavailable: CoachUnavailable | null = null;
+    if (!s.enabled) {
+        unavailable = "disabled";
+    } else if (providerId === "anthropic") {
+        if (text(s.anthropicKey) === "") unavailable = "missing-key";
+    } else if (model === "") {
+        unavailable = "missing-model";
+    } else if (text(s.openAiBaseUrl) === "" && text(s.openAiKey) === "") {
+        // An empty base URL means api.openai.com, which needs a key.
+        unavailable = "missing-key";
+    }
+    return {
+        unavailable,
+        providerId,
+        model,
+        concurrency: clampInt(s.maxParallel, COACH_PARALLEL_RANGE.min, COACH_PARALLEL_RANGE.max, 3),
+        tools: s.tools !== false,
+        language: resolveCoachLanguage(text(s.language) || "auto"),
+    };
+}
+
+function readSettings(): CoachSettings {
+    const store = getDefaultStore();
+    return {
+        enabled: store.get(aiCoachEnabledAtom),
+        provider: store.get(aiCoachProviderAtom),
+        anthropicKey: store.get(aiCoachAnthropicKeyAtom),
+        anthropicModel: store.get(aiCoachAnthropicModelAtom),
+        openAiKey: store.get(aiCoachOpenAiKeyAtom),
+        openAiBaseUrl: store.get(aiCoachOpenAiBaseUrlAtom),
+        openAiModel: store.get(aiCoachOpenAiModelAtom),
+        openAiMaxTokens: store.get(aiCoachOpenAiMaxTokensAtom),
+        language: store.get(aiCoachLanguageAtom),
+        maxParallel: store.get(aiCoachMaxParallelAtom),
+        tools: store.get(aiCoachEngineToolsAtom),
+    };
+}
+
+/** Reads the atoms from the default jotai store (for code outside React). */
+export function readCoachStatus(): CoachAvailability {
+    return availabilityOf(readSettings());
+}
+
+/** The same through `useAtomValue`, so that a component re-renders when a setting changes. */
+export function useCoachStatus(): CoachAvailability {
+    // Subscribing to the translation makes "auto" follow a change of the UI language.
+    useTranslation();
+    return availabilityOf({
+        enabled: useAtomValue(aiCoachEnabledAtom),
+        provider: useAtomValue(aiCoachProviderAtom),
+        anthropicKey: useAtomValue(aiCoachAnthropicKeyAtom),
+        anthropicModel: useAtomValue(aiCoachAnthropicModelAtom),
+        openAiKey: useAtomValue(aiCoachOpenAiKeyAtom),
+        openAiBaseUrl: useAtomValue(aiCoachOpenAiBaseUrlAtom),
+        openAiModel: useAtomValue(aiCoachOpenAiModelAtom),
+        openAiMaxTokens: useAtomValue(aiCoachOpenAiMaxTokensAtom),
+        language: useAtomValue(aiCoachLanguageAtom),
+        maxParallel: useAtomValue(aiCoachMaxParallelAtom),
+        tools: useAtomValue(aiCoachEngineToolsAtom),
+    });
+}
+
+function isCancelled(error: unknown): boolean {
+    if (error === "Request cancelled") return true;
+    return error instanceof Error && error.message === "Request cancelled";
+}
+
+/**
+ * fetch from @tauri-apps/plugin-http, typed as the global fetch. The plugin rejects an aborted
+ * request with `Error("Request cancelled")`; the SDKs only recognise an aborted fetch by a
+ * DOMException named "AbortError" (that is how they tell a user abort from their own timeout).
+ */
+export const coachFetch: typeof fetch = async (input, init) => {
+    try {
+        // The plugin deletes its own fields from `init`; an SDK retry must get the original.
+        return await tauriFetch(input, init === undefined ? undefined : { ...init });
+    } catch (error) {
+        if (isCancelled(error) || init?.signal?.aborted) {
+            throw new DOMException("The request was aborted.", "AbortError");
+        }
+        throw error;
+    }
+};
+
+/** Lets the HTTP plugin reach the configured server (the static allow-list cannot name it). */
+async function allowOrigin(baseUrl: string): Promise<void> {
+    if (baseUrl === "") return;
+    try {
+        await commands.allowLlmOrigin(baseUrl);
+    } catch {
+        // Ignored: an invalid address then fails the request itself, with an LlmError saying why.
+    }
+}
+
+function providerConfig(s: CoachSettings, status: CoachAvailability): LlmProviderConfig {
+    if (status.providerId === "anthropic") {
+        return { provider: "anthropic", apiKey: text(s.anthropicKey), model: status.model };
+    }
+    return {
+        provider: "openai-compatible",
+        apiKey: text(s.openAiKey),
+        baseURL: text(s.openAiBaseUrl),
+        model: status.model,
+        maxOutputTokens: clampInt(
+            s.openAiMaxTokens,
+            COACH_MAX_TOKENS_RANGE.min,
+            COACH_MAX_TOKENS_RANGE.max,
+            4096,
+        ),
+    };
+}
+
+/**
+ * Built providers by configuration. The OpenAI-compatible provider learns which features its
+ * server accepts; rebuilding it for every review would rediscover that with failing requests.
+ */
+const providerCache = new Map<string, LlmProvider>();
+const PROVIDER_CACHE_SIZE = 4;
+
+async function providerFor(config: LlmProviderConfig): Promise<LlmProvider> {
+    const key = JSON.stringify(config);
+    const cached = providerCache.get(key);
+    if (cached) {
+        // Re-inserting moves the entry to the end: the cache drops the least recently used.
+        providerCache.delete(key);
+        providerCache.set(key, cached);
+        return cached;
+    }
+    const { createLlmProvider } = await import("@/review/coach/providers");
+    const provider = createLlmProvider(config, {
+        fetch: coachFetch,
+        dangerouslyAllowBrowser: true,
+    });
+    providerCache.set(key, provider);
+    while (providerCache.size > PROVIDER_CACHE_SIZE) {
+        const oldest = providerCache.keys().next().value;
+        if (oldest === undefined) break;
+        providerCache.delete(oldest);
+    }
+    return provider;
+}
+
+/** Builds (or reuses) the provider for the current settings. `provider` is null exactly when `unavailable` is set. */
+export async function readCoachSetup(): Promise<CoachSetup> {
+    const settings = readSettings();
+    const status = availabilityOf(settings);
+    if (status.unavailable !== null) {
+        return { ...status, provider: null };
+    }
+    const config = providerConfig(settings, status);
+    if (config.provider === "openai-compatible") {
+        await allowOrigin(config.baseURL);
+    }
+    return { ...status, provider: await providerFor(config) };
+}
+
+/** Model ids of the configured OpenAI-compatible server; rejects with LlmError. */
+export async function listCoachModels(): Promise<string[]> {
+    const settings = readSettings();
+    const baseURL = text(settings.openAiBaseUrl);
+    await allowOrigin(baseURL);
+    const { listOpenAICompatibleModels } = await import("@/review/coach/providers");
+    return listOpenAICompatibleModels({
+        apiKey: text(settings.openAiKey),
+        baseURL,
+        fetch: coachFetch,
+        dangerouslyAllowBrowser: true,
+        maxRetries: 0,
+        timeoutMs: 15_000,
+    });
+}
+
+function unavailableError(reason: CoachUnavailable): LlmError {
+    switch (reason) {
+        case "disabled":
+            return new LlmError("bad_request", "The AI coach is turned off in the settings.");
+        case "missing-key":
+            return new LlmError("auth", "No API key is set for the selected provider.");
+        case "missing-model":
+            return new LlmError("bad_request", "No model is set for the OpenAI-compatible server.");
+    }
+}
+
+/** `testProvider` on the configured provider; rejects with LlmError (also when the setup is unavailable). */
+export async function testCoachConnection(signal?: AbortSignal): Promise<ProviderTestResult> {
+    const setup = await readCoachSetup();
+    if (setup.provider === null) {
+        throw unavailableError(setup.unavailable ?? "disabled");
+    }
+    const { testProvider } = await import("@/review/coach/providers");
+    return testProvider(setup.provider, signal);
+}

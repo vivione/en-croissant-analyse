@@ -41,6 +41,7 @@ const keys: KeyMap = {
     DATABASE_TAB: { name: "Go to database tab", keys: "b" },
     ANNOTATE_TAB: { name: "Go to annotate tab", keys: "d" },
     INFO_TAB: { name: "Go to info tab", keys: "i" },
+    REVIEW_TAB: { name: "Go to review tab", keys: "r" },
     ANNOTATION_BRILLIANT: { name: "Toggle brilliant move annotation", keys: "1" },
     ANNOTATION_GOOD: { name: "Toggle good move annotation", keys: "2" },
     ANNOTATION_INTERESTING: {
