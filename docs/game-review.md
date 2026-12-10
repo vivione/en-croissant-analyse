@@ -532,6 +532,163 @@ Drop every record whose `unverified` list is not empty: the teacher named a move
 A student without tool calling works in the app: the engine tool is optional, and the adapter
 stops offering it when the server rejects tools.
 
+### Comparing models
+
+`scripts/harness/compare.harness.ts` runs several models on the same games so that you can pick
+one. A game run is one game commented in one language by one model. The engine analysis is the
+slow part and it does not depend on the model, so the comparison runs it once per game and stores
+it. Every model then gets the stored analysis: each comment request is built from the same
+dossier (the text of facts the coach sends for a move), so the models answer exactly the same
+questions. The game summary request is the one exception: it quotes the headlines of the model's
+own comments on the key moments, so it differs from model to model.
+
+```
+COMPARE_CONFIG=my-compare.json pnpm run review:compare
+```
+
+Without `COMPARE_CONFIG` the comparison is skipped with a message, so `pnpm run review:harness`
+(which runs every harness file) does not start it. It is also skipped without a Stockfish binary.
+`scripts/harness/compare.example.json` is a starting point. Copy it next to your games and edit
+it: relative paths in the file are read from the file's own folder.
+
+The models are reached through one OpenAI-compatible endpoint (`baseURL`). A gateway, a service
+that forwards requests to many models behind one address, lets you compare models from different
+vendors this way.
+
+| Field              | Default   | Meaning                                                                                                                                                                                       |
+| ------------------ | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `baseURL`          | required  | OpenAI-compatible endpoint used for every model                                                                                                                                               |
+| `apiKeyEnv`        | none      | Name of the environment variable that holds the key. When it is not set or the variable is empty, the placeholder `proxy-injected` is sent (for a proxy that adds the key itself)             |
+| `games`            | required  | PGN files (the first game of each) and folders (every `.pgn` file in them). Output files are named after the PGN file, so two games cannot share a file name                                  |
+| `languages`        | required  | Languages the comments are written in, e.g. `["English", "French"]`. Each one names a folder, so it may hold only letters, spaces, parentheses and `-`                                        |
+| `depth`            | `16`      | Depth of the engine pass                                                                                                                                                                      |
+| `threads`          | `1`       | Engine threads                                                                                                                                                                                |
+| `hash`             | `128`     | Engine hash in MB                                                                                                                                                                             |
+| `perspective`      | `both`    | `white`, `black` or `both`, as in the app                                                                                                                                                     |
+| `out`              | required  | Folder for everything the comparison writes                                                                                                                                                   |
+| `requestsInFlight` | `4`       | Coach requests at the same time, per model                                                                                                                                                    |
+| `maxOutputTokens`  | `1500`    | Cap on the length of each answer, in tokens                                                                                                                                                   |
+| `temperature`      | `null`    | Sampling temperature; `null` sends none                                                                                                                                                       |
+| `budget`           | `null`    | Spending cap in dollars; `null` for none. See below                                                                                                                                           |
+| `sheet`            | see right | `movesPerGame` (default `12`): how many moves of each game the reading sheet shows; `blind` (default `true`): hide which model wrote which comment                                            |
+| `models`           | required  | The models, at least one. Each has a `label` (lowercase letters, digits, `.`, `_`, `-`; used in file names; unique), a `model` id, and optionally `extraBody`, `inputPrice` and `outputPrice` |
+
+`extraBody` is an object whose fields are added to the top level of every chat request for that
+model. It cannot hold `model`, `messages`, `response_format`, `tools`, `tool_choice`, `max_tokens`
+or `max_completion_tokens`, since the coach sets those itself, nor `stream`, `stream_options` or
+`n`: streaming turns the answer into a form the coach cannot read and hides its cost, and `n`
+asks for several answers per request. A config that tries is rejected.
+Gateways that route one model id to several hosting services usually accept a field to pin the
+service and a field to turn the model's reasoning (thinking before it answers) off, for example
+`{ "provider": { "only": ["..."] }, "reasoning": { "enabled": false } }`. Check your gateway's
+documentation for the exact names. Pinning matters because the same model id can be served at
+different precisions by different hosts, which changes its answers.
+
+`inputPrice` and `outputPrice` are dollars per million tokens. They are used only for responses
+that do not report their own cost in `usage.cost`.
+
+The comparison checks the config before it starts and stops with one message that names the
+first field it rejects.
+
+#### What it does
+
+1. The engine stage: for each game, one after the other with one Stockfish process,
+   `<out>/engine/<game>.json` is reused when it holds the same game at the same depth; otherwise
+   the game is analysed with no coach and the file is written. Stockfish is closed at the end of
+   this stage.
+2. The coach stage: the models run at the same time. Each model goes through its game runs one
+   after the other, with `requestsInFlight` requests at a time inside a run. Engine probes are off
+   (`stockfish_probe` is not offered), so the coach stage does not need Stockfish. A run asks for
+   every comment and the summary; if some are still missing (an error, a halt after repeated
+   failures) it asks again for those only, up to three rounds in all, 5 seconds apart. An error
+   that a new round cannot fix (the key is refused, the account has no credit, the model id is
+   unknown, the request is rejected as malformed) stops that model: its remaining game runs are
+   not started, and `summary.md` says why.
+3. The outputs are written at the end, also when the budget stopped the run.
+
+#### What is written where
+
+| Path                                          | What                                                                                                               |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `<out>/engine/<game>.json`                    | The engine analysis of one game, shared by every model                                                             |
+| `<out>/runs/<label>/<language>/<game>.json`   | The full review of one game run, written after every game run                                                      |
+| `<out>/runs/<label>/<language>/dataset.jsonl` | The model's requests and answers, in the shape described in [The dataset](#the-dataset), one record per comment id |
+| `<out>/runs/<label>/requests.jsonl`           | One line per HTTP request, described below                                                                         |
+| `<out>/runs/<label>/capabilities.json`        | What the server accepted for this model (answer format, tools, name of the length cap field)                       |
+| `<out>/summary.md`, `<out>/summary.json`      | The figures for each model and language, then a table across models                                                |
+| `<out>/sheet.html`                            | The reading sheet                                                                                                  |
+| `<out>/sheet-key.json`                        | With `blind`, which letter is which model, for each move                                                           |
+
+Each line of `requests.jsonl` holds the time, the game and language, the HTTP status, the time the
+request took in milliseconds, the `provider` field of the response when the server sends one (a
+gateway names the hosting service there), the model the server reports, the prompt, completion
+and reasoning token counts, the cost (reported by the server, else computed from the prices, else
+`null`) and the reason the answer ended. A failed request also gets the first 200 characters of
+its error message. Request headers, the key and request bodies are never written; the prompts are
+in the dataset files.
+
+`summary.md` gives, for each model and language: game runs finished out of planned; comments
+written, failed (by kind of error) and missing; comments that name a move nothing backs (an
+unverified move, see [Checking the answers](#checking-the-answers)) and how many such moves;
+extra requests (with probes off, each one is a correction turn: the coach asked the model to fix
+an answer); answers cut off at the length cap; the average answer length; reasoning tokens, with a
+warning when they are not 0; the median and 90th percentile response time; failed requests by
+HTTP status; the answer format the server ended up accepting; the cost in all and per finished
+game run (what the requests of the finished game runs cost, divided by their number; what went to
+game runs that are not finished is given apart); and which hosting services answered. Cost shows as "unknown" when no response reported
+a cost and the config gives no prices.
+
+#### The budget
+
+`budget` is a cap in dollars on the metered cost, which is the sum of the `cost` of every line in
+the `requests.jsonl` files of this `out` folder, earlier runs included. One meter is shared by all
+models. Before a game run starts, the comparison checks the meter: once it has reached the budget,
+no new game run starts, the runs already going finish their current round and do not start
+another, and the outputs are written for what exists. `summary.md` then says that the cap stopped
+the run and how much was spent. The meter also counts the `requests.jsonl` of models you have
+since removed from the config. Several models run at the same time and a game run is not cut in the middle, so the final
+cost can go past the cap by up to one game run per model. Requests without a known cost count as
+0: give prices for models whose server does not report a cost, or the cap cannot protect you.
+
+#### Resuming
+
+Run the same command again. Engine files are reused, finished game runs are skipped, and a game
+run with a result file that is not finished continues from that file: only the comments still
+missing are requested. A run interrupted with Ctrl-C (or a signal to the vitest process, as for the
+review harness) stops its requests, closes Stockfish if it is open and exits with code 130; the
+game run that was in progress is not written and starts again next time. A result file made on
+another engine analysis (you changed `depth` or `perspective` in the same `out` folder) is not
+reused: that game run starts again from the new analysis, so a comment is never shown next to
+grades it was not written for. Result files are written
+through a temporary file and a rename, so an interrupt never leaves half a file. Dataset records
+are kept by id, so a game run done twice does not duplicate them. After a budget stop, raise
+`budget` (it counts what was already spent) and run again.
+
+#### Reading the sheet
+
+Open `<out>/sheet.html` in a browser; it needs no network. Each game shows the ratings, the
+result and the number of moves (not the player names), then a selection of moves: every move
+graded inaccuracy, mistake, blunder, miss, great or brilliant, plus evenly spaced other moves up
+to `movesPerGame`. For each move you see the grade, the winning chances before and after, the
+engine's best move when it differs, and one card per model with its headline, explanation,
+alternatives and concepts. A card is marked when the comment names moves nothing backs or when it
+failed. With `blind` on, a failed card shows only the kind of error, since servers often quote the
+model id in their error messages; the full message is in the result file. The game summaries come last. When several languages ran, buttons at the top switch
+between them.
+
+With `blind` on, the cards are labelled Model A, Model B, and so on, and the order changes from
+move to move (it is shuffled with a seed made from the game and the move, so the same sheet comes
+out every time). Judge the comments before you open `sheet-key.json`, which says which letter was
+which model for each move. With `blind` off the cards carry the model labels.
+
+#### Limits
+
+- The automatic checks catch moves a model invented, not wrong judgments. A comment can name only
+  real moves and still explain the position badly, so a person has to read the comments to choose
+  a model.
+- Engine probes are off, so the models are compared as writers working from the dossier alone. A
+  model that is good at using the engine tool gets no credit for it here.
+
 ## Privacy
 
 When the coach is on, the moves and positions of the reviewed game, the players' names and

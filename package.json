@@ -13,6 +13,7 @@
     "format": "oxfmt",
     "test": "vitest run",
     "review:harness": "vitest run --config vitest.harness.config.ts --silent=false --reporter=verbose",
+    "review:compare": "vitest run --config vitest.harness.config.ts scripts/harness/compare.harness.ts --silent=false --reporter=verbose",
     "lint": "tsc --noEmit && oxlint",
     "lint:ci": "tsc --noEmit && oxfmt --check && oxlint --format=github && i18next-cli extract --ci",
     "lint:fix": "oxlint --fix",

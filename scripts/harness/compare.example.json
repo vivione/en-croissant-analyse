@@ -1,0 +1,30 @@
+{
+  "baseURL": "https://example.test/v1",
+  "apiKeyEnv": "OPENAI_API_KEY",
+  "games": ["games/"],
+  "languages": ["English", "French"],
+  "depth": 16,
+  "threads": 1,
+  "hash": 128,
+  "perspective": "both",
+  "out": "out/compare-1",
+  "requestsInFlight": 4,
+  "maxOutputTokens": 1500,
+  "temperature": null,
+  "budget": 6,
+  "sheet": { "movesPerGame": 12, "blind": true },
+  "models": [
+    {
+      "label": "model-a",
+      "model": "vendor/model-a",
+      "extraBody": { "provider": { "only": ["x/fp8"] }, "reasoning": { "enabled": false } },
+      "inputPrice": 0.2,
+      "outputPrice": 0.4
+    },
+    {
+      "label": "model-b",
+      "model": "vendor/model-b",
+      "extraBody": { "reasoning": { "enabled": false } }
+    }
+  ]
+}

@@ -1,25 +1,21 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, delimiter, extname, join, resolve } from "node:path";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { basename, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { INITIAL_FEN } from "chessops/fen";
-import { parsePgn } from "chessops/pgn";
 import { expect, test } from "vitest";
 import type { LlmProvider } from "@/review/coach/llm";
 import { createLlmProvider, DEFAULT_ANTHROPIC_MODEL } from "@/review/coach/providers";
 import { CLASS_ORDER, defaultReviewOptions, MAIN_PASS } from "@/review/constants";
-import { buildReviewGame } from "@/review/game";
 import { ReviewSession } from "@/review/session";
 import type {
     CoachTranscript,
     Color,
-    GameInfo,
-    ReviewGame,
     ReviewOptions,
     ReviewResult,
     SideStats,
 } from "@/review/types";
 import { createTsvBook } from "./book";
-import { createUciEngine, type UciEngine } from "./uciEngine";
+import { datasetRecord, findStockfish, onInterrupt, readGame } from "./common";
+import { createUciEngine } from "./uciEngine";
 
 // Headless run of the real review pipeline: real Stockfish over UCI, the real coach when a
 // provider is configured. Configured through environment variables (see docs/game-review.md).
@@ -34,16 +30,6 @@ function intEnv(name: string, fallback: number): number {
     const value = Number(raw);
     if (!Number.isInteger(value) || value < 0) throw new Error(`${name} must be a whole number`);
     return value;
-}
-
-function findStockfish(): string | null {
-    const configured = env.STOCKFISH_PATH;
-    if (configured) return existsSync(configured) ? configured : null;
-    if (existsSync("/usr/games/stockfish")) return "/usr/games/stockfish";
-    for (const dir of (env.PATH ?? "").split(delimiter)) {
-        if (dir !== "" && existsSync(join(dir, "stockfish"))) return join(dir, "stockfish");
-    }
-    return null;
 }
 
 type ProviderName = "anthropic" | "openai-compatible" | "none";
@@ -85,39 +71,6 @@ function pgnFiles(): string[] {
         .filter((file) => file.endsWith(".pgn"))
         .sort()
         .map((file) => join(dir, file));
-}
-
-function headerNumber(value: string | undefined): number | null {
-    const number = Number(value);
-    return value !== undefined && Number.isFinite(number) && number > 0 ? number : null;
-}
-
-/** First game of a PGN file. */
-function readGame(path: string, maxPlies: number | null): ReviewGame {
-    const games = parsePgn(readFileSync(path, "utf8"));
-    if (games.length === 0) throw new Error(`No game in ${path}`);
-    const { headers, moves } = games[0];
-    const sans = [...moves.mainline()].map((node) => node.san);
-    const header = (name: string) => {
-        const value = headers.get(name);
-        return value !== undefined && value !== "" && value !== "?" ? value : null;
-    };
-    const info: GameInfo = {
-        white: header("White"),
-        black: header("Black"),
-        whiteElo: headerNumber(headers.get("WhiteElo")),
-        blackElo: headerNumber(headers.get("BlackElo")),
-        result: header("Result"),
-        event: header("Event"),
-        site: header("Site"),
-        date: header("Date"),
-        timeControl: header("TimeControl"),
-    };
-    return buildReviewGame(
-        header("FEN") ?? INITIAL_FEN,
-        maxPlies === null ? sans : sans.slice(0, maxPlies),
-        info,
-    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -234,65 +187,8 @@ function report(name: string, result: ReviewResult, setup: string, seconds: numb
 }
 
 // ---------------------------------------------------------------------------------------------
-// Dataset
-// ---------------------------------------------------------------------------------------------
-
-function datasetRecord(result: ReviewResult, transcript: CoachTranscript): Record<string, unknown> {
-    const ply = transcript.ply;
-    const probesUsed = transcript.probes.filter((probe) => probe.ok).length;
-    const unverified =
-        ply === null ? (result.summary?.unverified ?? []) : (result.coach[ply]?.unverified ?? []);
-    return {
-        id: `${result.game.key}:${ply ?? "summary"}`,
-        tier: transcript.tier,
-        classification: ply === null ? null : (result.moves[ply]?.classification ?? null),
-        model: transcript.model,
-        probesUsed,
-        unverified,
-        messages: [
-            { role: "system", content: transcript.system },
-            { role: "user", content: transcript.user },
-            { role: "assistant", content: transcript.answer },
-        ],
-        ...(probesUsed > 0 ? { userWithChecks: transcript.userWithChecks } : {}),
-        probes: transcript.probes.map(({ from, moves, ok, result: text }) => ({
-            from,
-            moves,
-            ok,
-            result: text,
-        })),
-        usage: transcript.usage,
-    };
-}
-
-// ---------------------------------------------------------------------------------------------
 // The run
 // ---------------------------------------------------------------------------------------------
-
-const INTERRUPT_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-
-/**
- * Ends the run when it is interrupted. vitest runs this file in a forked worker: a SIGINT that
- * reaches only the vitest main process makes it exit, but the worker would be re-parented and go
- * on with every game (and every paid LLM request) while its Stockfish keeps running. The worker
- * sees that as the IPC channel closing ("disconnect"), or gets the signal itself on a Ctrl-C to
- * the whole process group. Returns the function that removes the handlers.
- */
-function interruptHandler(current: () => ReviewSession | null, engine: UciEngine): () => void {
-    let stopping = false;
-    const stop = () => {
-        if (stopping) return;
-        stopping = true;
-        current()?.cancel();
-        void engine.close().finally(() => process.exit(130));
-    };
-    process.once("disconnect", stop);
-    for (const signal of INTERRUPT_SIGNALS) process.once(signal, stop);
-    return () => {
-        process.off("disconnect", stop);
-        for (const signal of INTERRUPT_SIGNALS) process.off(signal, stop);
-    };
-}
 
 const stockfish = findStockfish();
 if (stockfish === null) {
@@ -341,7 +237,10 @@ test.skipIf(stockfish === null)("review harness", async () => {
         options: { Threads: String(threads), Hash: String(hash) },
     });
     let session: ReviewSession | null = null;
-    const stopInterrupted = interruptHandler(() => session, engine);
+    const stopInterrupted = onInterrupt(async () => {
+        session?.cancel();
+        await engine.close();
+    });
     try {
         for (const file of pgnFiles()) {
             const game = readGame(file, maxPlies);

@@ -49,6 +49,10 @@ The following steps will get you setup to contribute changes to this repo:
 
 - Runs the game review from the command line against a real Stockfish, outside `pnpm test` (see [docs/game-review.md](./docs/game-review.md))
 
+`COMPARE_CONFIG=my-compare.json pnpm run review:compare`
+
+- Compares several language models as game review coaches on the same games and the same engine analysis, and writes a summary and a reading sheet (see "Comparing models" in [docs/game-review.md](./docs/game-review.md))
+
 `pnpm format`
 
 - Formats the project according to the project guidelines
