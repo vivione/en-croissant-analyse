@@ -12,6 +12,7 @@ mod vision;
 
 mod fs;
 mod lexer;
+mod llm_scope;
 mod oauth;
 mod opening;
 mod pgn;
@@ -22,7 +23,7 @@ mod sound;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use chess::{BestMovesPayload, EngineProcess};
+use chess::{BestMovesPayload, EngineProcess, PositionAnalysisEvent};
 use dashmap::DashMap;
 use db::{convert_legacy_database, convert_pgn, DatabaseProgress};
 use derivative::Derivative;
@@ -38,8 +39,8 @@ use tauri::{Emitter, Manager, Window};
 use tauri_plugin_log::{Target, TargetKind};
 
 use crate::chess::{
-    analyze_game, cancel_analysis, get_engine_config, get_engine_logs, kill_engine, kill_engines,
-    stop_engine,
+    analyze_game, analyze_positions, cancel_analysis, get_engine_config, get_engine_logs,
+    kill_engine, kill_engines, stop_engine,
 };
 use crate::db::{
     compact_database, delete_database, delete_db_game, delete_empty_games, export_to_pgn,
@@ -52,6 +53,7 @@ use crate::game::{
 
 use crate::fs::set_file_as_executable;
 use crate::lexer::lex_pgn;
+use crate::llm_scope::allow_llm_origin;
 use crate::oauth::authenticate;
 use crate::pgn::{count_pgn_games, delete_game, read_games, write_game};
 use crate::puzzle::{
@@ -67,7 +69,8 @@ use crate::{
     },
     fs::{download_file, file_exists, get_file_metadata},
     opening::{
-        get_opening_from_fen, get_opening_from_fens, get_opening_from_name, search_opening_name,
+        get_book_names, get_opening_from_fen, get_opening_from_fens, get_opening_from_name,
+        search_opening_name,
     },
 };
 use std::sync::atomic::AtomicBool;
@@ -129,6 +132,7 @@ fn main() {
             vision::recognize_chess_image,
             get_best_moves,
             analyze_game,
+            analyze_positions,
             cancel_analysis,
             stop_engine,
             kill_engine,
@@ -140,6 +144,7 @@ fn main() {
             get_opening_from_fen,
             get_opening_from_fens,
             get_opening_from_name,
+            get_book_names,
             get_players_game_info,
             get_engine_config,
             file_exists,
@@ -187,7 +192,8 @@ fn main() {
             get_game_engine_logs,
             get_progress,
             clear_progress,
-            get_sound_server_port
+            get_sound_server_port,
+            allow_llm_origin
         ))
         .events(tauri_specta::collect_events!(
             BestMovesPayload,
@@ -195,7 +201,8 @@ fn main() {
             ProgressEvent,
             GameMoveEvent,
             ClockUpdateEvent,
-            GameOverEvent
+            GameOverEvent,
+            PositionAnalysisEvent
         ));
 
     #[cfg(debug_assertions)]

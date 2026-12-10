@@ -1,11 +1,12 @@
 use std::{
+    collections::BTreeMap,
     fmt::Display,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use derivative::Derivative;
@@ -645,6 +646,292 @@ pub async fn analyze_game(
     Ok(analysis)
 }
 
+#[derive(Deserialize, Debug, Clone, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PositionQuery {
+    /// Root FEN.
+    pub fen: String,
+    /// UCI moves played from the root.
+    #[serde(default)]
+    pub moves: Vec<String>,
+    /// Lines wanted for this position (MultiPV). Defaults to 1.
+    #[serde(default)]
+    pub multipv: Option<u16>,
+}
+
+#[derive(Clone, Serialize, Debug, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct PositionAnalysisEvent {
+    pub id: String,
+    /// Index of the position in the `positions` argument.
+    pub index: u32,
+    pub lines: Vec<BestMoves>,
+}
+
+const MAX_POSITION_MULTIPV: u16 = 10;
+const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const ENGINE_START_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Keeps the lines of one search and picks the ones to report.
+///
+/// The preferred result is the last complete set (every rank `1..=real_multipv` at the same
+/// depth, not shallower than the previous complete set). Engines that ignore MultiPV, or a
+/// search stopped before a set completes, never produce one; the most recent line of each rank
+/// is the fallback then.
+struct LineCollector {
+    real_multipv: u16,
+    current: Vec<BestMoves>,
+    complete: Vec<BestMoves>,
+    complete_depth: u32,
+    latest: BTreeMap<u16, BestMoves>,
+}
+
+impl LineCollector {
+    fn new(real_multipv: u16) -> Self {
+        Self {
+            real_multipv,
+            current: Vec::new(),
+            complete: Vec::new(),
+            complete_depth: 0,
+            latest: BTreeMap::new(),
+        }
+    }
+
+    fn push(&mut self, line: BestMoves) {
+        if line.score.lower_bound == Some(true) || line.score.upper_bound == Some(true) {
+            return;
+        }
+        let multipv = line.multipv;
+        if multipv == 0 || multipv > self.real_multipv {
+            return;
+        }
+        self.latest.insert(multipv, line.clone());
+
+        // A rank-1 line always opens a new set, so that an interrupted set cannot leave stale
+        // lines behind that block every later one.
+        if multipv == 1 {
+            self.current.clear();
+        }
+        if multipv as usize != self.current.len() + 1 {
+            return;
+        }
+        let depth = line.depth;
+        self.current.push(line);
+        if multipv == self.real_multipv {
+            let set = std::mem::take(&mut self.current);
+            if set.iter().all(|x| x.depth == depth) && depth >= self.complete_depth {
+                self.complete = set;
+                self.complete_depth = depth;
+            }
+        }
+    }
+
+    fn finish(self) -> Vec<BestMoves> {
+        if self.complete.is_empty() {
+            self.latest.into_values().collect()
+        } else {
+            self.complete
+        }
+    }
+}
+
+/// `bestmove (none)` and `bestmove 0000` are not valid moves for the UCI parser, which reports
+/// them as unknown messages; they still end the search.
+fn is_bestmove_line(line: &str) -> bool {
+    line.trim().starts_with("bestmove")
+}
+
+fn is_finite_go_mode(go_mode: &GoMode) -> bool {
+    !matches!(go_mode, GoMode::Infinite | GoMode::PlayersTime(_))
+}
+
+/// Starts the engine and runs the UCI handshake, which has no timeout of its own: a program that
+/// is not a UCI engine would otherwise block the analysis (and its cancellation) forever.
+/// Dropping the unfinished future drops the half-initialised `BaseEngine`, which kills the child.
+async fn start_analysis_engine(
+    engine: PathBuf,
+    cancel: &AtomicBool,
+) -> Result<(EngineProcess, EngineReader), Error> {
+    let start = EngineProcess::new(engine);
+    tokio::pin!(start);
+    let deadline = tokio::time::sleep(ENGINE_START_TIMEOUT);
+    tokio::pin!(deadline);
+    let mut ticker = tokio::time::interval(CANCEL_POLL_INTERVAL);
+    loop {
+        tokio::select! {
+            result = &mut start => return result,
+            _ = &mut deadline => return Err(Error::EngineDisconnected),
+            _ = ticker.tick() => {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(Error::AnalysisCancelled);
+                }
+            }
+        }
+    }
+}
+
+/// Reads the engine output of the search started last, until `bestmove`.
+async fn collect_search_lines(
+    proc: &mut EngineProcess,
+    reader: &mut EngineReader,
+    cancel: &AtomicBool,
+) -> Result<Vec<BestMoves>, Error> {
+    let fen: Fen = proc.options.fen.parse()?;
+    let moves = proc.options.moves.clone();
+    let mut collector = LineCollector::new(proc.real_multipv);
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            let _ = proc.stop().await;
+            return Err(Error::AnalysisCancelled);
+        }
+        let line = match tokio::time::timeout(CANCEL_POLL_INTERVAL, reader.next_line()).await {
+            Err(_) => continue,
+            Ok(line) => line?,
+        };
+        let Some(line) = line else {
+            return Err(Error::EngineDisconnected);
+        };
+        match parse_one(&line) {
+            UciMessage::Info(attrs) => {
+                if let Ok(best_moves) = parse_uci_attrs(attrs, &fen, &moves) {
+                    collector.push(best_moves);
+                }
+            }
+            UciMessage::BestMove { .. } => break,
+            _ if is_bestmove_line(&line) => break,
+            _ => {}
+        }
+    }
+    Ok(collector.finish())
+}
+
+/// Runs the searches. `on_position(index, lines)` is called after every position.
+///
+/// All positions go to one engine process, in the order given, and its hash table is never
+/// cleared in between (no `ucinewgame`). The game review depends on this: it sends the positions
+/// of a game last-first, so that each search starts from what the engine found one move later.
+async fn run_position_analysis<F>(
+    engine: PathBuf,
+    go_mode: &GoMode,
+    positions: &[PositionQuery],
+    uci_options: &[EngineOption],
+    cancel: &AtomicBool,
+    mut on_position: F,
+) -> Result<Vec<Vec<BestMoves>>, Error>
+where
+    F: FnMut(usize, &[BestMoves]),
+{
+    if !is_finite_go_mode(go_mode) {
+        return Err(Error::InvalidGoMode);
+    }
+
+    // Every position is checked before the engine starts, so that bad input fails at once
+    // instead of after part of the analysis has run.
+    let has_moves = positions
+        .iter()
+        .map(|p| {
+            parse_fen_and_apply_moves(&p.fen, &p.moves).map(|pos| !pos.legal_moves().is_empty())
+        })
+        .collect::<Result<Vec<bool>, Error>>()?;
+
+    let mut engine_process = if has_moves.iter().any(|&x| x) {
+        Some(start_analysis_engine(engine, cancel).await?)
+    } else {
+        None
+    };
+
+    let base_options: Vec<EngineOption> = uci_options
+        .iter()
+        .filter(|x| x.name != "MultiPV")
+        .cloned()
+        .collect();
+
+    let mut results = Vec::with_capacity(positions.len());
+    for (index, position) in positions.iter().enumerate() {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(Error::AnalysisCancelled);
+        }
+
+        let lines = match (&mut engine_process, has_moves[index]) {
+            (Some((proc, reader)), true) => {
+                let multipv = position.multipv.unwrap_or(1).clamp(1, MAX_POSITION_MULTIPV);
+                let mut extra_options = base_options.clone();
+                extra_options.push(EngineOption {
+                    name: "MultiPV".to_string(),
+                    value: multipv.to_string(),
+                });
+                proc.set_options(EngineOptions {
+                    fen: position.fen.clone(),
+                    moves: position.moves.clone(),
+                    extra_options,
+                })
+                .await?;
+                proc.go(go_mode).await?;
+                collect_search_lines(proc, reader, cancel).await?
+            }
+            _ => Vec::new(),
+        };
+
+        on_position(index, &lines);
+        results.push(lines);
+    }
+
+    if let Some((mut proc, _)) = engine_process {
+        let _ = proc.kill().await;
+    }
+    Ok(results)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn analyze_positions(
+    id: String,
+    engine: String,
+    go_mode: GoMode,
+    positions: Vec<PositionQuery>,
+    uci_options: Vec<EngineOption>,
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<Vec<Vec<BestMoves>>, Error> {
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    state
+        .analysis_cancel_flags
+        .insert(id.clone(), cancel_flag.clone());
+
+    let total = positions.len();
+    let _ = update_progress(&state.progress_state, &app, id.clone(), 0.0, false);
+
+    let result = run_position_analysis(
+        PathBuf::from(&engine),
+        &go_mode,
+        &positions,
+        &uci_options,
+        &cancel_flag,
+        |index, lines| {
+            let _ = PositionAnalysisEvent {
+                id: id.clone(),
+                index: index as u32,
+                lines: lines.to_vec(),
+            }
+            .emit(&app);
+            if index + 1 < total {
+                let progress = (index + 1) as f32 / total as f32 * 100.0;
+                let _ = update_progress(&state.progress_state, &app, id.clone(), progress, false);
+            }
+        },
+    )
+    .await;
+
+    // A newer run may have registered a flag under the same id meanwhile; it keeps its own.
+    state
+        .analysis_cancel_flags
+        .remove_if(&id, |_, flag| Arc::ptr_eq(flag, &cancel_flag));
+    let finished = update_progress(&state.progress_state, &app, id, 100.0, true);
+    let lines = result?;
+    finished?;
+    Ok(lines)
+}
+
 fn count_material(position: &Chess) -> i32 {
     if position.is_checkmate() {
         return -10000;
@@ -781,6 +1068,400 @@ mod tests {
     fn eval_opera_game2() {
         let position = pos("4kb1r/p2rqppp/5n2/1B2p1B1/4P3/1Q6/PPP2PPP/2KR4 b k - 1 14");
         assert_eq!(naive_eval(&position), 20);
+    }
+
+    const START_FEN: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+    fn line(multipv: u16, depth: u32, first_move: &str) -> BestMoves {
+        BestMoves {
+            depth,
+            multipv,
+            uci_moves: vec![first_move.to_string()],
+            ..Default::default()
+        }
+    }
+
+    fn summary(lines: &[BestMoves]) -> Vec<(u16, u32, String)> {
+        lines
+            .iter()
+            .map(|l| (l.multipv, l.depth, l.uci_moves[0].clone()))
+            .collect()
+    }
+
+    #[test]
+    fn collector_returns_complete_set() {
+        let mut collector = LineCollector::new(3);
+        collector.push(line(1, 10, "e2e4"));
+        collector.push(line(2, 10, "d2d4"));
+        collector.push(line(3, 10, "c2c4"));
+        assert_eq!(
+            summary(&collector.finish()),
+            vec![
+                (1, 10, "e2e4".to_string()),
+                (2, 10, "d2d4".to_string()),
+                (3, 10, "c2c4".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn collector_keeps_complete_set_over_later_incomplete_one() {
+        let mut collector = LineCollector::new(3);
+        collector.push(line(1, 10, "e2e4"));
+        collector.push(line(2, 10, "d2d4"));
+        collector.push(line(3, 10, "c2c4"));
+        collector.push(line(1, 11, "g1f3"));
+        collector.push(line(2, 11, "d2d4"));
+        let lines = collector.finish();
+        assert_eq!(lines.len(), 3);
+        assert!(lines.iter().all(|l| l.depth == 10));
+        assert_eq!(lines[0].uci_moves[0], "e2e4");
+    }
+
+    #[test]
+    fn collector_keeps_complete_set_over_mixed_depth_set() {
+        let mut collector = LineCollector::new(2);
+        collector.push(line(1, 10, "e2e4"));
+        collector.push(line(2, 10, "d2d4"));
+        collector.push(line(1, 11, "g1f3"));
+        collector.push(line(2, 10, "d2d4"));
+        assert_eq!(collector.finish()[0].uci_moves[0], "e2e4");
+    }
+
+    #[test]
+    fn collector_prefers_deeper_complete_set() {
+        let mut collector = LineCollector::new(3);
+        collector.push(line(1, 10, "e2e4"));
+        collector.push(line(2, 10, "d2d4"));
+        collector.push(line(3, 10, "c2c4"));
+        collector.push(line(1, 11, "g1f3"));
+        collector.push(line(2, 11, "e2e4"));
+        collector.push(line(3, 11, "d2d4"));
+        let lines = collector.finish();
+        assert_eq!(
+            summary(&lines),
+            vec![
+                (1, 11, "g1f3".to_string()),
+                (2, 11, "e2e4".to_string()),
+                (3, 11, "d2d4".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn collector_falls_back_to_latest_rank_one_line() {
+        let mut collector = LineCollector::new(3);
+        collector.push(line(1, 5, "e2e4"));
+        collector.push(line(1, 6, "d2d4"));
+        collector.push(line(1, 7, "g1f3"));
+        assert_eq!(
+            summary(&collector.finish()),
+            vec![(1, 7, "g1f3".to_string())]
+        );
+    }
+
+    #[test]
+    fn collector_fallback_is_sorted_by_rank() {
+        let mut collector = LineCollector::new(3);
+        collector.push(line(3, 4, "c2c4"));
+        collector.push(line(2, 5, "d2d4"));
+        collector.push(line(1, 6, "e2e4"));
+        assert_eq!(
+            summary(&collector.finish()),
+            vec![
+                (1, 6, "e2e4".to_string()),
+                (2, 5, "d2d4".to_string()),
+                (3, 4, "c2c4".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn collector_skips_bound_lines() {
+        let mut collector = LineCollector::new(1);
+        collector.push(line(1, 10, "e2e4"));
+        let mut bound = line(1, 11, "d2d4");
+        bound.score.lower_bound = Some(true);
+        collector.push(bound);
+        let mut bound = line(1, 12, "c2c4");
+        bound.score.upper_bound = Some(true);
+        collector.push(bound);
+        assert_eq!(
+            summary(&collector.finish()),
+            vec![(1, 10, "e2e4".to_string())]
+        );
+    }
+
+    #[test]
+    fn bestmove_lines() {
+        assert!(is_bestmove_line("bestmove e2e4 ponder e7e5"));
+        assert!(is_bestmove_line("bestmove (none)"));
+        assert!(is_bestmove_line("  bestmove 0000"));
+        assert!(!is_bestmove_line("info string bestmove"));
+    }
+
+    fn stockfish_path() -> Option<PathBuf> {
+        let path = std::env::var_os("STOCKFISH_PATH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/usr/games/stockfish"));
+        path.exists().then_some(path)
+    }
+
+    fn query(fen: &str, moves: &[&str], multipv: Option<u16>) -> PositionQuery {
+        PositionQuery {
+            fen: fen.to_string(),
+            moves: moves.iter().map(|m| m.to_string()).collect(),
+            multipv,
+        }
+    }
+
+    fn light_options() -> Vec<EngineOption> {
+        vec![
+            EngineOption {
+                name: "Threads".to_string(),
+                value: "1".to_string(),
+            },
+            EngineOption {
+                name: "Hash".to_string(),
+                value: "16".to_string(),
+            },
+        ]
+    }
+
+    #[tokio::test]
+    async fn analysis_start_position_multipv_3() {
+        let Some(engine) = stockfish_path() else {
+            return;
+        };
+        let cancel = AtomicBool::new(false);
+        let result = run_position_analysis(
+            engine,
+            &GoMode::Depth(8),
+            &[query(START_FEN, &[], Some(3))],
+            &light_options(),
+            &cancel,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.len(), 1);
+        let lines = &result[0];
+        assert_eq!(
+            lines.iter().map(|l| l.multipv).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        for l in lines {
+            assert!(!l.uci_moves.is_empty());
+            assert!(!l.san_moves.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn analysis_skips_positions_without_moves() {
+        let Some(engine) = stockfish_path() else {
+            return;
+        };
+        let checkmate = "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3";
+        let stalemate = "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1";
+        assert!(pos(checkmate).is_checkmate());
+        assert!(pos(stalemate).is_stalemate());
+        let cancel = AtomicBool::new(false);
+        let mut seen = Vec::new();
+        let result = run_position_analysis(
+            engine,
+            &GoMode::Depth(6),
+            &[
+                query(START_FEN, &[], None),
+                query(checkmate, &[], Some(3)),
+                query(stalemate, &[], None),
+                query(START_FEN, &["e2e4"], None),
+            ],
+            &light_options(),
+            &cancel,
+            |index, lines| seen.push((index, lines.len())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.len(), 4);
+        assert_eq!(result[0].len(), 1);
+        assert!(result[1].is_empty());
+        assert!(result[2].is_empty());
+        assert_eq!(result[3].len(), 1);
+        assert_eq!(
+            seen.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+            [0, 1, 2, 3]
+        );
+    }
+
+    #[tokio::test]
+    async fn analysis_single_legal_move() {
+        let Some(engine) = stockfish_path() else {
+            return;
+        };
+        let fen = "k7/8/8/8/8/8/6r1/7K w - - 0 1";
+        assert_eq!(pos(fen).legal_moves().len(), 1);
+        let cancel = AtomicBool::new(false);
+        let result = run_position_analysis(
+            engine,
+            &GoMode::Depth(8),
+            &[query(fen, &[], Some(3))],
+            &light_options(),
+            &cancel,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(result[0].len(), 1);
+        assert_eq!(result[0][0].uci_moves[0], "h1g2");
+    }
+
+    #[tokio::test]
+    async fn analysis_scores_are_white_pov() {
+        let Some(engine) = stockfish_path() else {
+            return;
+        };
+        let cancel = AtomicBool::new(false);
+        let result = run_position_analysis(
+            engine,
+            &GoMode::Depth(8),
+            &[query("4k3/8/8/8/8/8/q7/4K3 b - - 0 1", &[], None)],
+            &light_options(),
+            &cancel,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+        let value = &result[0][0].score.value;
+        assert!(
+            matches!(value, ScoreValue::Cp(x) if *x < 0)
+                || matches!(value, ScoreValue::Mate(x) if *x < 0),
+            "unexpected score {:?}",
+            value
+        );
+    }
+
+    #[tokio::test]
+    async fn analysis_rejects_endless_go_modes() {
+        let cancel = AtomicBool::new(false);
+        for go_mode in [
+            GoMode::Infinite,
+            GoMode::PlayersTime(crate::engine::PlayersTime::new(1000, 1000, 0, 0)),
+        ] {
+            let result = run_position_analysis(
+                PathBuf::from("/nonexistent/engine"),
+                &go_mode,
+                &[query(START_FEN, &[], None)],
+                &[],
+                &cancel,
+                |_, _| {},
+            )
+            .await;
+            assert!(matches!(result, Err(Error::InvalidGoMode)));
+        }
+    }
+
+    #[tokio::test]
+    async fn analysis_rejects_invalid_positions() {
+        let cancel = AtomicBool::new(false);
+        let result = run_position_analysis(
+            PathBuf::from("/nonexistent/engine"),
+            &GoMode::Depth(1),
+            &[query(START_FEN, &["e2e5"], None)],
+            &[],
+            &cancel,
+            |_, _| {},
+        )
+        .await;
+        assert!(matches!(result, Err(Error::IllegalUciMove(_))));
+    }
+
+    fn cancel_after(cancel: &Arc<AtomicBool>, delay: Duration) {
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            cancel.store(true, Ordering::SeqCst);
+        });
+    }
+
+    #[tokio::test]
+    async fn analysis_can_be_cancelled_during_search() {
+        let Some(engine) = stockfish_path() else {
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let start = Instant::now();
+        cancel_after(&cancel, Duration::from_millis(300));
+        let result = run_position_analysis(
+            engine,
+            &GoMode::Depth(60),
+            &[query(START_FEN, &[], Some(3))],
+            &light_options(),
+            &cancel,
+            |_, _| {},
+        )
+        .await;
+        assert!(matches!(result, Err(Error::AnalysisCancelled)));
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    /// Live (not zombie) child processes of this test binary running `name`.
+    #[cfg(target_os = "linux")]
+    fn live_children_named(name: &str) -> usize {
+        let me = std::process::id().to_string();
+        std::fs::read_dir("/proc")
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok())
+                    .filter(|stat| {
+                        // Format: pid (comm) state ppid ...
+                        let Some((head, rest)) = stat.rsplit_once(") ") else {
+                            return false;
+                        };
+                        let comm = head.split_once(" (").map(|(_, c)| c).unwrap_or("");
+                        let mut fields = rest.split_whitespace();
+                        let state = fields.next().unwrap_or("");
+                        let ppid = fields.next().unwrap_or("");
+                        comm == name && ppid == me && state != "Z"
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    #[tokio::test]
+    async fn analysis_can_be_cancelled_during_handshake() {
+        let engine = PathBuf::from("/bin/cat");
+        if !engine.exists() {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let start = Instant::now();
+        cancel_after(&cancel, Duration::from_millis(300));
+        let result = run_position_analysis(
+            engine,
+            &GoMode::Depth(1),
+            &[query(START_FEN, &[], None)],
+            &[],
+            &cancel,
+            |_, _| {},
+        )
+        .await;
+        assert!(matches!(result, Err(Error::AnalysisCancelled)));
+        assert!(start.elapsed() < Duration::from_secs(3));
+
+        #[cfg(target_os = "linux")]
+        {
+            let mut remaining = live_children_named("cat");
+            for _ in 0..20 {
+                if remaining == 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                remaining = live_children_named("cat");
+            }
+            assert_eq!(remaining, 0, "the half-started engine was not killed");
+        }
     }
 }
 

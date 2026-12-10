@@ -24,6 +24,8 @@ import { commands, type BestMoves, type GoMode } from "@/bindings";
 import { DEFAULT_TIME_CONTROL, type OpponentSettings } from "@/components/boards/OpponentForm";
 import { type Position, positionSchema } from "@/components/files/opening";
 import type { LocalOptions } from "@/components/panels/database/DatabasePanel";
+// The models file, not the providers barrel: the barrel would pull both LLM SDKs into start-up.
+import { DEFAULT_ANTHROPIC_MODEL } from "@/review/coach/providers/models";
 import { positionFromFen, swapMove } from "@/utils/chessops";
 import type { SuccessDatabaseInfo } from "@/utils/db";
 import { type Engine, type EngineSettings, engineSchema } from "@/utils/engines";
@@ -254,6 +256,100 @@ export const showTabBarAtom = atomWithStorage<boolean>("show-tabbar", true);
 export const telemetryEnabledAtom = atomWithStorage<boolean>("telemetry-enabled", true, undefined, {
     getOnInit: true,
 });
+
+// AI coach and game review. Read outside React (getDefaultStore), hence getOnInit. API keys are
+// plain string atoms on purpose: a zod-validated storage logs the raw stored value on parse errors.
+
+export type AiCoachProvider = "anthropic" | "openai-compatible";
+
+export const aiCoachEnabledAtom = atomWithStorage<boolean>("ai-coach-enabled", true, undefined, {
+    getOnInit: true,
+});
+export const aiCoachProviderAtom = atomWithStorage<AiCoachProvider>(
+    "ai-coach-provider",
+    "anthropic",
+    undefined,
+    { getOnInit: true },
+);
+export const aiCoachAnthropicKeyAtom = atomWithStorage<string>(
+    "ai-coach-anthropic-key",
+    "",
+    undefined,
+    { getOnInit: true },
+);
+export const aiCoachAnthropicModelAtom = atomWithStorage<string>(
+    "ai-coach-anthropic-model",
+    DEFAULT_ANTHROPIC_MODEL,
+    undefined,
+    { getOnInit: true },
+);
+export const aiCoachOpenAiKeyAtom = atomWithStorage<string>("ai-coach-openai-key", "", undefined, {
+    getOnInit: true,
+});
+/**
+ * Origin (scheme, host, port) of the base URL the OpenAI-compatible key was entered for: the key
+ * is only sent there. "" = not recorded yet (a key stored before this setting existed).
+ */
+export const aiCoachOpenAiKeyOriginAtom = atomWithStorage<string>(
+    "ai-coach-openai-key-origin",
+    "",
+    undefined,
+    { getOnInit: true },
+);
+export const aiCoachOpenAiBaseUrlAtom = atomWithStorage<string>(
+    "ai-coach-openai-base-url",
+    "",
+    undefined,
+    { getOnInit: true },
+);
+export const aiCoachOpenAiModelAtom = atomWithStorage<string>(
+    "ai-coach-openai-model",
+    "",
+    undefined,
+    { getOnInit: true },
+);
+/** Cap on the answer length for the OpenAI-compatible provider. */
+export const aiCoachOpenAiMaxTokensAtom = atomWithStorage<number>(
+    "ai-coach-openai-max-tokens",
+    4096,
+    undefined,
+    { getOnInit: true },
+);
+export const aiCoachLanguageAtom = atomWithStorage<string>("ai-coach-language", "auto", undefined, {
+    getOnInit: true,
+});
+export const aiCoachMaxParallelAtom = atomWithStorage<number>(
+    "ai-coach-max-parallel",
+    3,
+    undefined,
+    { getOnInit: true },
+);
+export const aiCoachEngineToolsAtom = atomWithStorage<boolean>(
+    "ai-coach-engine-tools",
+    true,
+    undefined,
+    { getOnInit: true },
+);
+/** Best-move arrow and grade badge on the board while reviewing. */
+export const reviewBoardHintsAtom = atomWithStorage<boolean>(
+    "review-board-hints",
+    true,
+    undefined,
+    {
+        getOnInit: true,
+    },
+);
+export type ReviewSettings = {
+    engine: string;
+    goMode: GoMode;
+    perspective: "auto" | "white" | "black" | "both";
+};
+export const reviewSettingsAtom = atomWithStorage<ReviewSettings>(
+    "review-settings",
+    { engine: "", goMode: { t: "Depth", c: 16 }, perspective: "auto" },
+    undefined,
+    { getOnInit: true },
+);
 
 // Recent Files
 

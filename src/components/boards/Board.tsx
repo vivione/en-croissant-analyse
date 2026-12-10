@@ -58,6 +58,7 @@ import { TreeStateContext } from "../common/TreeStateContext";
 import FideInfo from "../databases/FideInfo";
 import { updateCardPerformance } from "../files/opening";
 import { arrowColors } from "../panels/analysis/BestMoves";
+import { useReviewBoardHints } from "../panels/review/hooks";
 import AnnotationHint from "./AnnotationHint";
 import { BoardBar } from "./BoardBar";
 import Clock from "./Clock";
@@ -371,6 +372,15 @@ function Board({
 
   const square = getMoveDestination(currentNode);
 
+  // The same condition as the AnnotationHint below: the review badge moves to the other corner.
+  const annotationShown =
+    showComments &&
+    currentNode.annotations.length > 0 &&
+    !!currentNode.move &&
+    square !== undefined;
+  const reviewHints = useReviewBoardHints(currentNode, annotationShown);
+  if (!practicing && !editingMode) shapes = shapes.concat(reviewHints.shapes);
+
   const lastMove =
     currentNode.move && square !== undefined
       ? [chessgroundMove(currentNode.move)[0], makeSquare(square)!]
@@ -468,7 +478,9 @@ function Board({
                   </ActionIcon>
                 </Center>
               )}
-              {evalOpen && <EvalBar score={currentNode.score || null} orientation={orientation} />}
+              {evalOpen && (
+                <EvalBar score={currentNode.score ?? reviewHints.score} orientation={orientation} />
+              )}
             </Box>
             <Box
               style={
@@ -597,6 +609,7 @@ function Board({
                       opacity: 0.8,
                       lineWidth: 10,
                     },
+                    reviewBest: { key: "rb", color: "#2f9e44", opacity: 0.85, lineWidth: 10 },
                   } as unknown as DrawBrushes,
                   onChange: (shapes) => {
                     setShapes(shapes);

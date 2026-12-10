@@ -1,6 +1,12 @@
+use std::collections::HashMap;
+
 use log::info;
 use serde::{Deserialize, Serialize};
-use shakmaty::{fen::Fen, san::San, Chess, EnPassantMode, Position, Setup};
+use shakmaty::{
+    fen::{Epd, Fen},
+    san::San,
+    CastlingMode, Chess, EnPassantMode, Position, Setup,
+};
 
 use lazy_static::lazy_static;
 use specta::Type;
@@ -114,6 +120,28 @@ pub async fn search_opening_name(query: String) -> Result<Vec<OutOpening>, Error
     Ok(best_matches_names)
 }
 
+/// Book names for a list of positions: the name of the catalogued opening that reaches the same
+/// position, or `None`. Async because a synchronous command would run on the UI thread, and the
+/// first call builds the lookup table.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_book_names(fens: Vec<String>) -> Result<Vec<Option<String>>, Error> {
+    Ok(fens.iter().map(|fen| book_name(fen)).collect())
+}
+
+/// The position part of a FEN (board, side to move, castling, legal en passant square): move
+/// counters do not make a position different, so transpositions still match.
+fn position_key(epd: &Epd) -> String {
+    epd.to_string()
+}
+
+fn book_name(fen: &str) -> Option<String> {
+    let fen: Fen = fen.parse().ok()?;
+    let pos: Chess = fen.into_position(CastlingMode::Standard).ok()?;
+    let key = position_key(&Epd::from_position(&pos, EnPassantMode::Legal));
+    BOOK_POSITIONS.get(&key).cloned()
+}
+
 lazy_static! {
     static ref OPENINGS: Vec<Opening> = {
         info!("Initializing openings table...");
@@ -166,6 +194,18 @@ lazy_static! {
         }
         positions
     };
+
+    /// Positions of the opening lines read from the TSV files (rows with a PGN), keyed by
+    /// `position_key`. Their setups were written with `EnPassantMode::Legal`, like the queries.
+    static ref BOOK_POSITIONS: HashMap<String, String> = {
+        let mut book = HashMap::new();
+        for opening in OPENINGS.iter().filter(|o| o.pgn.is_some()) {
+            let epd = Epd::try_from_setup(opening.setup.clone()).unwrap_or_else(|e| e.ignore());
+            book.entry(position_key(&epd))
+                .or_insert_with(|| opening.name.clone());
+        }
+        book
+    };
 }
 
 #[cfg(test)]
@@ -178,5 +218,53 @@ mod tests {
             get_opening_from_fen("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPPKPPP/RNBQ1BNR b kq - 1 2")
                 .unwrap();
         assert_eq!(opening, "Bongcloud Attack");
+    }
+
+    fn fen_after(sans: &[&str]) -> String {
+        let mut pos = Chess::default();
+        for san in sans {
+            let mv = san.parse::<San>().unwrap().to_move(&pos).unwrap();
+            pos.play_unchecked(mv);
+        }
+        Fen::from_position(&pos, EnPassantMode::Legal).to_string()
+    }
+
+    #[tokio::test]
+    async fn book_names() {
+        let ruy_lopez = fen_after(&["e4", "e5", "Nf3", "Nc6", "Bb5"]);
+        let mut fields: Vec<&str> = ruy_lopez.split(' ').collect();
+        fields[4] = "7";
+        fields[5] = "12";
+        let other_counters = fields.join(" ");
+
+        let names = get_book_names(vec![
+            ruy_lopez,
+            other_counters,
+            "4k3/8/8/3q4/8/8/3Q4/4K3 w - - 0 40".to_string(),
+            "not a fen".to_string(),
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1".to_string(),
+        ])
+        .await
+        .unwrap();
+
+        assert_eq!(names.len(), 5);
+        assert!(
+            names[0].as_deref().unwrap().contains("Ruy Lopez"),
+            "{:?}",
+            names[0]
+        );
+        assert_eq!(names[1], names[0]);
+        assert_eq!(names[2], None);
+        assert_eq!(names[3], None);
+        assert_eq!(names[4], None);
+    }
+
+    #[test]
+    fn book_name_compares_legal_en_passant_square() {
+        let after_e4 = fen_after(&["e4"]);
+        assert!(book_name(&after_e4).is_some());
+        let pseudo_legal_ep = after_e4.replacen(" - ", " e3 ", 1);
+        assert_ne!(pseudo_legal_ep, after_e4);
+        assert_eq!(book_name(&pseudo_legal_ep), book_name(&after_e4));
     }
 }

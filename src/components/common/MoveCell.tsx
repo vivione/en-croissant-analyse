@@ -16,6 +16,8 @@ interface MoveCellProps {
   fullWidth?: boolean;
   rightAccessory?: ReactNode;
   ref?: RefObject<HTMLButtonElement>;
+  /** Small coloured dot after the move (the grade of a reviewed move). */
+  mark?: { color: string; label: string };
 }
 
 function MoveCell(props: MoveCellProps) {
@@ -67,6 +69,21 @@ function MoveCell(props: MoveCellProps) {
         {props.isStart && <IconFlag style={{ marginRight: 5 }} size="0.875rem" />}
         {moveNotationType === "symbols" ? addPieceSymbol(props.move) : props.move}
         {showComments ? props.annotations.join("") : ""}
+        {props.mark && (
+          <Box
+            component="span"
+            title={props.mark.label}
+            style={{
+              display: "inline-block",
+              width: "0.5em",
+              height: "0.5em",
+              marginLeft: 3,
+              borderRadius: "50%",
+              verticalAlign: "middle",
+              backgroundColor: props.mark.color,
+            }}
+          />
+        )}
       </Box>
       {props.rightAccessory && (
         <Box component="span" className={classes.rightAccessory}>

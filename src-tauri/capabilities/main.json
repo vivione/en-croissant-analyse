@@ -49,7 +49,11 @@
                 "https://lichess.org/**",
                 "https://explorer.lichess.org/**",
                 "https://tablebase.lichess.org/**",
-                "https://www.chessdb.cn/**"
+                "https://www.chessdb.cn/**",
+                "https://api.anthropic.com/**",
+                "https://api.openai.com/**",
+                "http://localhost:*/**",
+                "http://127.0.0.1:*/**"
             ]
         }
     ]

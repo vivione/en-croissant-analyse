@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": { "types": ["node"], "incremental": false },
+  "include": ["./**/*.ts", "../../vitest.harness.config.ts"]
+}

@@ -1,0 +1,534 @@
+# Game Review
+
+Game Review goes through a finished game the way a coach would. A chess engine (Stockfish or
+any UCI engine you have installed) analyses every position of the main line, every move gets a
+grade (brilliant, great, best, excellent, good, book, forced, inaccuracy, mistake, miss or
+blunder), each side gets an accuracy score, and an optional AI coach writes a short explanation
+of every move that was a choice (a forced move gets none): what it does or misses, and what would
+have been better.
+
+This page is for users who want to know what the grades mean and for contributors who work on
+the code. Everything described here lives in `src/review/` (the core), `src/utils/review/` (the
+glue to the app) and `scripts/harness/` (a command-line runner).
+
+## Using it
+
+Open a game, go to the **Review** tab of the side panel and start the review. The engine needs a
+few seconds per position. The evaluation graph fills in while it works (from the last move back
+to the first); grades and accuracy appear as soon as the engine has been through the whole game,
+and the coach's comments follow one by one. Standard chess and Chess960 games can be reviewed,
+also from a set-up position; other variants cannot.
+
+The coach is optional. Without an API key, or with the coach switched off, the review still grades
+every move, computes the accuracy and shows the engine's lines; only the written explanations are
+missing.
+
+**The coach uses a paid service unless you run the model yourself.** With Anthropic or OpenAI,
+every review is billed to your API account: one request per move at least (more on important
+moves, where the coach may check ideas with the engine or be asked to correct itself) and one for
+the summary, so a 40-move game makes about a hundred requests. **Review again**, **Explain the
+moves**, **Retry** and **Test connection** send new requests. The default model, Claude Opus, is
+the most capable and the most expensive; Sonnet or Haiku cost less. The token counts shown under
+the summary are what the review used.
+
+The coach is configured under **Settings → AI Coach**:
+
+| Setting                        | What it does                                                                                                |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| Enable AI coach                | Turns the explanations on or off.                                                                           |
+| Provider                       | **Anthropic (Claude)** or **OpenAI-compatible** (OpenAI itself, or a local server).                         |
+| API key                        | Key of the selected provider. Local servers usually do not need one. See below for the base URL.            |
+| Base URL                       | OpenAI-compatible only: the server's address, empty for OpenAI.                                             |
+| Model                          | The model that writes the explanations. The OpenAI-compatible provider can load the list the server offers. |
+| Maximum answer length (tokens) | OpenAI-compatible only (256 to 32000, default 4096): upper limit for each answer.                           |
+| Coach language                 | Language of the explanations; by default the app's language.                                                |
+| Parallel requests              | How many moves are explained at the same time (1 to 8, default 3).                                          |
+| Let the coach use the engine   | On important moves, the coach may ask the engine to check a few extra ideas.                                |
+| Test connection                | Sends one small request with the current settings and reports what the server accepted.                     |
+
+The OpenAI-compatible key belongs to the server it was entered for (its scheme, host and port; an
+empty base URL means `https://api.openai.com`). When the base URL is changed to another server,
+the stored key is no longer sent: not when the coach writes comments, not for the model list, not
+for **Test connection**. The settings page then says so under the key field and names both
+servers; type the key of the new server, or leave the field empty if it needs none. If that
+server refuses **Test connection** or the model list for want of a key, the message says the same
+instead of reporting a wrong key. Typing in the
+key field ties the key to the base URL set at that moment. A key saved by an earlier version of
+the app is tied to the base URL in use the first time it is used or the base URL is edited.
+
+### Starting a review
+
+The **Review** tab (shortcut `r` on the board) shows a short form when the game has not been
+reviewed yet:
+
+- **Engine**: any installed local engine; Stockfish is picked by default.
+- **Search limit per move**: depth, time (milliseconds) or nodes. Depth 16 is the default; a
+  larger limit gives steadier grades and takes longer.
+- **I played**: White, Black, Both sides, or Auto. Auto recognises your accounts (Lichess,
+  Chess.com, the player names in the accounts page) and games you played against the engine in
+  the app; the line under the buttons says what it found, or that it recognised no account and
+  reviews both sides. The coach says "you" for that side.
+- The line about the AI coach says which provider and model will write the comments, or why the
+  coach is off, with a button that opens the AI Coach settings. A review can start either way: comments can be
+  added later without running the engine again.
+
+The form remembers your choices. The review keeps running when you switch to another panel or
+another tab; it stops when you press **Stop**, close the tab, or start another review in the same
+tab. Live engines of the tab are switched off when a review starts, so that they do not slow it
+down.
+
+When the same game is open in two tabs and one of them is reviewing it, the other tab says "This
+game is being reviewed in another tab." and offers neither the start form nor the buttons that ask
+the coach (**Explain the moves**, **Ask the coach**, **Retry**, **Write the summary**), so the
+same comments are not paid for twice. When that review ends, the other tab shows it, read from
+the saved file, without a click. A tab that shows a review saved while it was still running picks
+up the newer file each time you come back to it.
+
+After a game played in the app (**Play** tab), the **Review** button next to **Analyze** turns
+the tab into an analysis tab, opens the Review panel and starts the review straight away.
+
+### What the panel shows
+
+- While the review runs: the progress of the engine (positions) and of the coach (moves), and a
+  **Stop** button. The engine goes through the game from the last move to the first, so the graph
+  fills in from the right; the grades, accuracies and counts all appear together when the engine
+  has finished, the comments after that.
+- The two players with their accuracy, and the number of moves of each grade for each side.
+  Clicking a count jumps to the next move of that grade by that side.
+- The coach's summary of the game and what to work on, once every move has its comment.
+- A graph of White's winning chances, with dots on the key moments (brilliant, great, miss,
+  mistake and blunder moves). Clicking the graph goes to that move.
+- The list of key moments, with buttons to go to the previous and the next one.
+- The selected move: its grade, the mover's winning chances and the evaluation (always from
+  White's side: + favours White) before and after it — one value each when the move lost
+  nothing measurable — the coach's comment (or a short sentence written from the engine data when there is no
+  comment), the engine's best lines in the position before the move ("The engine's best moves",
+  with the coach's idea for the alternatives it discussed), and the engine's line after
+  the move that was played. A warning sign next to a comment means the coach named a move that
+  could not be checked against the engine; its tooltip lists them. On important moves the coach
+  may have asked the engine to check some ideas itself: they are listed under "Engine checks made
+  by the coach".
+- Problems are shown at the top: an engine failure, a coach that stopped (wrong API key, unknown
+  model, ...) with a button to the settings and a **Retry** button, moves whose comment failed, or
+  moves that have no comment yet (the review ran without the coach, or was stopped during the
+  coach phase) with an **Explain the moves** button. Retrying uses the coach settings of the
+  moment, so you can fix the key or change the model and retry without running the engine again.
+  The settings buttons open the AI Coach settings.
+
+If you edit the main line of the game after a review, the panel says that the review is for a
+different sequence of moves and offers to review the game again; the old review stays visible
+below the form until you start. A review that was stopped before the engine finished is shown
+with a warning and is not saved; when the engine itself failed, the panel names it and links to
+the Engines page.
+
+Saved reviews are found by the moves of the game. Another game with exactly the same moves (the
+same game imported with other player names, for instance) therefore opens the same review: the
+panel shows the players of the game on the board, and says when the review was made for other
+players, whose names the coach's comments may use, with a button to review the game again.
+
+### Marks on the board and in the notation
+
+While a reviewed move is shown, the board draws its grade as a badge on the square the piece went
+to, and a green arrow for the engine's best move when the move played was not the best (no arrow
+when the best move only promotes to another piece on the same squares: the move card names it; in
+Chess960, a castling move in which the king stays where it is is drawn as the rook's path). In the
+move list, brilliant, great, inaccurate, mistaken, missed and blundered moves get a small coloured
+dot (hover it for the grade). The eye button at the top of the Review panel turns the badge, the
+arrow and the dots on and off. The evaluation bar always shows the review's evaluation when the
+position has none of its own. None of this is written into the game.
+
+### Playing a line
+
+Clicking a move of one of the engine's lines plays the line up to that move from its position,
+the same way clicking an engine line does in the Analysis tab: **it adds a variation to the game**
+(and marks the game as modified, so autosave writes it to the file). Moves that would continue
+the line past the last move of the game as it stands now (also when you shortened it after the
+review) are shown greyed out and cannot be clicked, because they would lengthen the game itself
+instead of adding a variation. Use the **Back to the game** button
+to return to the move you were looking at.
+
+### Where reviews are stored
+
+Reviews are saved as JSON files in the app's data folder, under `reviews/`, one file per game
+(the file name is derived from the starting position and the moves of the main line, so the same
+game opened from a file, a database or a link finds the same review). A review is saved as soon
+as the engine has been through the whole game, and again while the comments arrive (at most once
+every 5 seconds). Closing the tab during the coach phase saves at once. Closing the app keeps
+every grade and the comments saved so far: the last few seconds of comments may be missing, and
+like any missing comment they can be added later with **Explain the moves**. The trash button at
+the top of the panel (**Delete this review**) deletes the review of the game, file included. API
+keys and the requests sent to the AI provider are never saved in these files.
+
+## Architecture
+
+```
+tree main line ──fromTree──▶ ReviewGame ──▶ ReviewSession.start()
+                                             │ 1. terminal detection (chessops), book lookup
+                                             │ 2. engine.analyze(all positions, last one first, MultiPV 3)  ── streams per position
+                                             │ 3. when the pass is complete: reconcile neighbouring searches, grade every ply, stats
+                                             │ 4. coach jobs for all graded plies (priority: focused ply, key moments, order)
+                                             │ 5. after all coach jobs: game summary
+                                             ▼
+                    SessionListener callbacks ──controller──▶ review store (per tab) ──▶ React
+```
+
+`src/review/` is plain TypeScript with no React, Tauri or app imports, so the same code runs in
+the app, in the unit tests and in the Node harness. Everything that touches the outside world is
+passed in: the engine (`ReviewEngine`), the opening book (`BookLookup`) and the language model
+(`LlmProvider`). A unit test (`src/review/tests/nodeImport.test.ts`) loads the core in a plain
+Node environment to make sure it never touches `window`, `document` or `localStorage`.
+
+| Module                                  | Role                                                                                     |
+| --------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `types.ts`, `constants.ts`, `errors.ts` | Shared contracts, every tunable number, error classes                                    |
+| `score.ts`                              | Winning chances, expected-points loss, move accuracy, evaluation text                    |
+| `game.ts`                               | `ReviewGame` from a move list, positions, UCI normalisation, game-over detection         |
+| `material.ts`                           | Material count, static exchange evaluation, sacrifice detection                          |
+| `book.ts`                               | Which plies are opening theory                                                           |
+| `reconcile.ts`                          | Makes the searches of neighbouring positions agree                                       |
+| `classify.ts`                           | Grades one move                                                                          |
+| `stats.ts`                              | Accuracy and grade counts per side                                                       |
+| `features.ts`, `lines.ts`, `dossier.ts` | The facts about a move, written out for the coach                                        |
+| `coach/`                                | Prompts, answer schemas, the engine tool, answer checking, the coach loop, the job queue |
+| `coach/providers/`                      | Anthropic and OpenAI-compatible adapters (loaded lazily by the app, never at start-up)   |
+| `session.ts`                            | `ReviewSession`: engine pass, reconciliation, grading, coach jobs, summary, cancellation |
+| `index.ts`                              | Public API of the core (everything except `coach/providers`)                             |
+
+**Indexing.** A game of N plies (half-moves) has N + 1 positions: position 0 is the starting
+position and position `i` is the position after ply `i`. The arrays of a review (`positions`,
+`moves`, `coach`) have length N + 1 and share that index: `moves[i]` grades the move that led to
+`positions[i]`, and `moves[0]` and `coach[0]` are always empty. Evaluations are stored from
+White's point of view everywhere; "for the mover" numbers are derived when needed.
+
+**ReviewSession.** `start()` runs the whole review and always resolves with the final snapshot:
+phase `done`, `cancelled` (after `cancel()`) or `error` (the engine failed, or the pass stopped on
+an unexpected error; `engineError` says why). It resolves only when nothing is running any more, and the session emits nothing after
+that. `cancel()` stops whatever is running at any time. `focus(ply)` moves the coach job of the
+move the user is looking at to the front of the queue. `retryCoach(plies?)` asks the coach again
+for every move whose comment is missing, failed or was skipped, then for the summary if it is
+missing. `ReviewSession.restore(result, ...)` wraps a stored review so that `focus()` and
+`retryCoach()` work on it without running the engine again. Every object passed to the listener
+is new and never changed afterwards, so the app can put it straight into its store.
+
+## How moves are graded
+
+The rules below are re-implemented from public descriptions; no code from Lichess or chess.com
+is used.
+
+### The order of the work
+
+1. **The engine pass.** Every position of the game is analysed with three lines (MultiPV 3), in
+   one engine run, **from the last position to the first**. The engine keeps its hash table
+   between these searches, so when it reaches a position it already knows what it found in the
+   position the game went to next, and its line for the move that was played agrees with that
+   later search. Measured with Stockfish 16 at depth 16 on five sharp games (286 positions): no
+   position where the two searches differed by more than 6 winning-chance points, against 6 such
+   positions when the game was analysed in game order and 16 when the hash was cleared before
+   every search; the backward pass was also the fastest of the three. That needs a large enough
+   hash table, so a Hash setting below 128 MB (`MAIN_PASS.minHashMb`) is raised to 128 MB for
+   the main pass (in the app only when the engine's saved settings have a Hash entry; the harness
+   always sets it): with Stockfish's default of 16 MB some contradictions come back. Going
+   through the game backwards with a shared hash table is also what Lichess's analysis client
+   (fishnet) does. Positions where the game is over (checkmate, stalemate, insufficient material,
+   and for the last position threefold repetition or the fifty-move rule) are not sent to the
+   engine.
+2. **Reconciliation.** Two neighbouring searches can still disagree about the move between them,
+   and the later one looked one move deeper along it, so it is the better witness. When they
+   differ by more than 5 winning-chance points (`RECONCILE.tolerance`), the line of the played
+   move takes the score and continuation of the later search; a played move the engine did not
+   list, but which the later search shows to be better than everything listed, is added as an
+   extra line. The lines are then re-sorted. Example: before 1. e4 the engine lists 1. e4 at
+   +3.00 and 1. d4 at +0.50, and the search after 1. e4 says −2.00. The line of 1. e4 becomes
+   −2.00 with that search's continuation, 1. d4 becomes the first line, and 1. e4 is graded
+   against 1. d4 instead of being called the best move. This runs from the last position to the
+   first, so a correction travels back along a forced sequence.
+3. **Grading.** Only now, with every position known and reconciled, are all moves graded
+   together. Nothing is graded from a partial or cancelled pass: grades appear when the engine
+   pass is complete, and the coach's comments follow.
+
+### Winning chances, loss and accuracy
+
+An evaluation in centipawns is turned into White's winning chances (0 to 100) with
+`50 + 50 · (2 / (1 + e^(−0.00368208 · cp)) − 1)`, the centipawns clamped to ±1000. A forced mate
+counts as a decided game: 100 % for the side that mates, 0 % for the other. Every drawn ending is
+50 %.
+
+For each move, _winBefore_ is the mover's winning chances with the engine's best move and
+_winAfter_ their chances after the move that was played. The expected-points loss is
+`max(0, winBefore − winAfter) / 100`; it is 0 when the move is the engine's first choice (or
+scores the same as it). The accuracy of one move is
+`103.1668 · e^(−0.04354 · d) − 3.1669 + 1`, clamped to 0..100, where `d` is the drop in winning
+chances in points.
+
+The accuracy of a side for the whole game averages two means of its move accuracies: a mean
+weighted by how much the evaluation was swinging around each move (the standard deviation of the
+winning chances over a sliding window of `clamp(N / 10, 2, 8)` positions, clamped to 0.5..12),
+and the harmonic mean, which punishes a single very bad move.
+
+The winning-chances curve, the accuracy of a move and the way a game's accuracy is aggregated
+follow the scheme Lichess publishes (its accuracy page and its open-source code), with one
+deliberate difference: a forced mate counts as 100 % / 0 % here, where Lichess caps it like ten
+pawns. The loss bands for excellent, good, inaccuracy, mistake and blunder follow the
+expected-points bands chess.com has described for its classification. chess.com's own
+evaluation model, its accuracy formula, its exact rules for brilliant, great and miss, what it
+counts as a piece sacrifice, and its engine settings are not public: those rules here are this
+project's own reading of chess.com's short descriptions, so a label will not always match
+chess.com's.
+
+### The grades
+
+The first rule that applies wins.
+
+1. **Book**: the move is opening theory (see below), it is not a mate, and it loses at most
+   0.10 expected points. The opening table also lists traps, so a "theory" move that loses more
+   is graded by the rules below.
+2. **Forced**: it was the only legal move.
+3. **No grade**: the engine data needed to judge the move is missing.
+4. **Brilliant**: a sound sacrifice that had to be found. The move leaves material to be taken
+   (at least two pawns' worth; or a knight, bishop, rook or queen given up for less than its
+   value, from a net loss of one pawn: a knight for two pawns, a rook for a bishop and a pawn. A
+   piece that is simply traded back with a pawn lost does not count, nor does a pawn that
+   promotes and is taken); it is the engine's first choice, at least 2 points ahead of the best
+   other move; the mover's winning chances afterwards are at least 45 %; and the best other move
+   did not already win anyway (at most 93 %). Giving material away where other moves do as well,
+   such as a rook thrown in for an ending that was drawn anyway, is not brilliant.
+5. **Great**: the only good move. It is the engine's first choice, the best other move is at
+   least 10 points worse, the mover had at least 35 %, and the move is not an obvious one (not a
+   recapture, not a mate, not simply winning material, not saving a piece that was about to be
+   lost).
+6. **Best**: the engine's first choice.
+7. **Miss**: the opponent's previous move lost at least 0.10 and gave the mover at least an equal
+   game (50 %), this move loses at least 0.10 again, and the mover is still no worse than before
+   the opponent's error (5 points tolerance): a chance to punish was not taken.
+8. Otherwise by the loss: **excellent** up to 0.02, **good** up to 0.05, **inaccuracy** up to
+   0.10, **mistake** up to 0.20, **blunder** above.
+
+A move is **book** when the position it reaches is in the opening table the app ships
+(`src-tauri/data/*.tsv`, from the Lichess chess-openings project): book moves are the plies up to
+the last known position, as long as there are never more than two unknown plies in a row and no
+further than ply 40. The opening name shown is the latest known position at or before that move.
+
+**Key moments** are the moves graded brilliant, great, miss, mistake or blunder.
+
+All the numbers live in `src/review/constants.ts`:
+
+| Constant             | Value                                                                                             | Meaning                                                  |
+| -------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| `WIN_CHANCE_K`       | 0.00368208                                                                                        | Slope of the winning-chances curve                       |
+| `CP_CEILING`         | 1000                                                                                              | Centipawns are clamped to ±this                          |
+| `LOSS_THRESHOLDS`    | excellent 0.02, good 0.05, inaccuracy 0.10, mistake 0.20                                          | Upper bounds of each band; above is a blunder            |
+| `BRILLIANT`          | maxLoss 0.02, minSacrifice 2, minPieceSacrifice 1, minWinAfter 45, maxAlternativeWin 93, minGap 2 | Brilliant rule                                           |
+| `GREAT`              | minGap 10, minWin 35, obviousCaptureSee 2                                                         | Great rule                                               |
+| `MISS`               | minPreviousLoss 0.10, minLoss 0.10, minOpportunity 50, tolerance 5                                | Miss rule                                                |
+| `BOOK`               | maxPly 40, maxGap 2, maxLoss 0.10                                                                 | Opening theory                                           |
+| `RECONCILE`          | tolerance 5                                                                                       | Points two searches may differ before the later one wins |
+| `MAIN_PASS`          | minHashMb 128                                                                                     | Smallest hash table of the engine pass                   |
+| `DOSSIER_LINE_PLIES` | brief 6, deep 10                                                                                  | Length of the engine lines shown to the coach            |
+
+## The coach
+
+### What the model receives
+
+The model never analyses the position itself. For each move it gets a **dossier**: a plain-text
+request with the game and players, the move and its grade, the winning chances and evaluations,
+the position (FEN, every piece by square, material), the engine's lines from the position before
+the move and the line the engine expects after the move that was played, each played out move by
+move with what is captured along it and the material balance at the end, and the moves before and
+after it in the game. The system prompt tells the model to explain the move from these facts and
+to answer with a JSON object: a headline, an explanation, up to three alternatives and up to
+three chess themes. The request for the game summary holds the players, the result, the moves of
+the game, each side's accuracy and grades, how the winning chances moved, and the key moments.
+
+### Two tiers
+
+Every graded move that was not forced gets one comment; a forced move gets none.
+
+- **Brief** (best, excellent, good, book): one or two sentences, the engine's first line and the
+  line of the move played, at most one alternative, low effort, at most 4000 output tokens.
+- **Deep** (brilliant, great, inaccuracy, miss, mistake, blunder): two to five sentences, all
+  engine lines, the captures and checks available, the pieces left to be taken, up to three
+  alternatives, medium effort, at most 12000 output tokens, and the engine tool.
+
+Key moments are explained first, then the other moves in game order; the move you are looking at
+always jumps the queue. After all moves, the coach writes a short summary of the game with a few
+takeaways (games of at least two plies).
+
+### The engine tool
+
+On deep moves (and when "Let the coach use the engine" is on) the model may call
+`stockfish_probe`: play a few moves from the position before or after the reviewed move (or
+"pass" to see what the other side threatens) and get back the engine's evaluation, its best
+continuation with the captures along it, and the material. At most three successful probes per
+move, by default at depth 14 with one line, one probe at a time for the whole review, each run
+with one thread and a small hash table (in the app, when the engine's saved settings have those
+entries) so that it stays light.
+
+### Checking the answers
+
+The coach may only recommend moves that start one of the engine's lines: any other alternative
+is dropped. Every other move the text names must appear in the dossier or in the result of one of
+its own engine probes. When it names a move nothing backs, the model is asked once to correct
+itself; whatever is still unbacked afterwards is listed as _unverified_ and shown with a warning.
+The summary is checked the same way against the moves of the game and of its request.
+
+### Failures and cost
+
+A coach failure never fails the review. Transient errors (rate limit, overload, timeout, network)
+are retried once per move after a pause (8 seconds by default). Errors that make every further
+request pointless (wrong key, no permission, unknown model, a request the server rejects) stop the
+coach at once; three failures in a row stop it too. When several requests fail at the same
+moment, for example in one rate-limit burst, that counts as one failure. A stopped coach keeps
+the comments it already wrote; the remaining moves are marked as skipped and can be retried.
+
+Token usage is counted per comment and for the whole review (input, output, cache reads and cache
+writes, and the number of requests), and shown under the summary. See "Using it" for what a
+review costs with a paid provider.
+
+## Providers
+
+### Anthropic (Claude)
+
+The default model is `claude-opus-5-5` (the settings offer the other current Claude models, and
+any model id can be typed). The app uses the official Anthropic SDK with non-streaming requests:
+the system prompt and the dossier, the engine tool on deep moves, a JSON schema for the answer,
+the effort level of the tier, and prompt caching so that repeated parts of the requests are billed
+at the cached rate. Requests also enable the API's server-side fallback (`fallbacks: "default"`,
+not sent to Claude Haiku 5.5, which has no fallback): when the model declines a request, the API
+may answer it with another model instead. A request that is still declined is reported as a
+failed comment for that move.
+
+### OpenAI-compatible
+
+For OpenAI and for any server that speaks the Chat Completions protocol, which is also how a
+model of your own plugs in. Base URL examples:
+
+| Server    | Base URL                                  |
+| --------- | ----------------------------------------- |
+| OpenAI    | leave empty (`https://api.openai.com/v1`) |
+| Ollama    | `http://localhost:11434/v1`               |
+| LM Studio | `http://localhost:1234/v1`                |
+| vLLM      | `http://localhost:8000/v1`                |
+
+Servers differ in what they support. The adapter first asks for a JSON schema answer, offers the
+engine tool and sends the answer limit as `max_completion_tokens` (OpenAI) or `max_tokens`
+(other servers). When the server rejects a request because of one of these, the adapter falls back
+step by step (JSON schema, then plain JSON, then free text; the other token parameter; no tools)
+and remembers what works. A model without tool calling therefore still works: the tool is
+optional. "Test connection" shows what the server accepted.
+
+The coach's answer budgets are sized for Claude. A small local model with a short context window
+needs a lower **Maximum answer length**; when a request does not fit, the error says so.
+
+### Network access
+
+For the coach, the app only talks to `api.anthropic.com`, `api.openai.com`, `localhost` /
+`127.0.0.1`, and the address you configure as base URL. That address is not in the app's static
+allow-list; it is added to the allowed network scope at run time, when the coach is set up for
+it, and each address the coach has been set up for stays allowed until the app is restarted.
+
+## The harness
+
+`scripts/harness/review.harness.ts` runs the same pipeline from Node, without the app: a real
+Stockfish process over UCI, the opening table from `src-tauri/data`, and a real language model
+when one is configured. It prints a report per game and can write a dataset for fine-tuning a
+model of your own. It is not part of `pnpm test`.
+
+```
+pnpm run review:harness
+REVIEW_PROVIDER=none REVIEW_DEPTH=16 pnpm run review:harness
+REVIEW_PGN=my-game.pgn ANTHROPIC_API_KEY=... REVIEW_OUT=out pnpm run review:harness
+REVIEW_PROVIDER=openai-compatible OPENAI_BASE_URL=http://localhost:11434/v1 REVIEW_MODEL=qwen3:8b REVIEW_OUT=out pnpm run review:harness
+```
+
+| Variable                            | Default                                                         | Meaning                                                                                     |
+| ----------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `REVIEW_PGN`                        | every `scripts/harness/games/*.pgn`                             | PGN file(s), comma-separated; the first game of each file                                   |
+| `STOCKFISH_PATH`                    | `/usr/games/stockfish`, else `stockfish` on the PATH            | Engine binary                                                                               |
+| `REVIEW_DEPTH`                      | `12`                                                            | Depth of the engine pass                                                                    |
+| `REVIEW_THREADS`                    | `1`                                                             | Engine threads of the engine pass (1 keeps runs reproducible)                               |
+| `REVIEW_HASH`                       | `128`                                                           | Hash in MB of the engine pass; lower values are raised to 128                               |
+| `REVIEW_MAX_PLIES`                  | none                                                            | Review only the first n plies                                                               |
+| `REVIEW_PROVIDER`                   | `anthropic` if `ANTHROPIC_API_KEY` is set, else `none`          | `anthropic`, `openai-compatible` or `none`                                                  |
+| `REVIEW_MODEL`                      | `claude-opus-5-5` for Anthropic; required for OpenAI-compatible | Model id                                                                                    |
+| `ANTHROPIC_API_KEY`                 |                                                                 | Key for `anthropic`                                                                         |
+| `OPENAI_BASE_URL`, `OPENAI_API_KEY` |                                                                 | Server and key for `openai-compatible`                                                      |
+| `REVIEW_LANGUAGE`                   | `English`                                                       | Language of the comments                                                                    |
+| `REVIEW_PERSPECTIVE`                | `both`                                                          | `white`, `black` or `both`: whose side the coach addresses as "you"                         |
+| `REVIEW_CONCURRENCY`                | `3`                                                             | Coach requests at the same time                                                             |
+| `REVIEW_TOOLS`                      | `1`                                                             | `0` turns the engine tool off                                                               |
+| `REVIEW_OUT`                        | none                                                            | Directory for `<game>.json` (the full review), `<game>.md` (the report) and `dataset.jsonl` |
+
+Without a Stockfish binary the harness is skipped with a message. With `REVIEW_PROVIDER=none` it
+grades only. The API key is never printed. The engine driver (`scripts/harness/uciEngine.ts`)
+supports standard chess only; `scripts/harness/uciEngine.harness.ts` checks it against the real
+binary. Interrupting a run (Ctrl-C, or a signal to the vitest process alone, which closes the
+worker's IPC channel) cancels the current review, closes Stockfish and exits with code 130, so no
+engine process or LLM request outlives it. The bundled games are the Opera Game (Morphy, 1858),
+Legal's mate (Legal de Kermeur – Saint Brie, 1750) and Réti – Tartakower (Vienna, 1910).
+
+### The dataset
+
+With `REVIEW_OUT` set, `dataset.jsonl` gets one line per finished coach request (it is rewritten
+on every run):
+
+```json
+{
+  "id": "<gameKey>:<ply>",
+  "tier": "brief | deep",
+  "classification": "mistake",
+  "model": "claude-opus-5-5",
+  "probesUsed": 1,
+  "unverified": [],
+  "messages": [
+    { "role": "system", "content": "<system prompt>" },
+    { "role": "user", "content": "<the dossier>" },
+    { "role": "assistant", "content": "<the JSON comment>" }
+  ],
+  "userWithChecks": "<the dossier with an EXTRA ENGINE CHECKS section; only when probesUsed > 0>",
+  "probes": [
+    { "from": "before", "moves": ["Nc6"], "ok": true, "result": "<what the model was told>" }
+  ],
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0,
+    "requests": 1
+  }
+}
+```
+
+The game summary adds one line of the same shape with `"id": "<gameKey>:summary"`,
+`"tier": "summary"`, `"classification": null`, `"probesUsed": 0`, `"probes": []` and no
+`userWithChecks`.
+
+### Using the dataset to fine-tune your own model
+
+Each record is one training example: the dossier is the model's input and the JSON comment is the
+target. The idea is to let a large model (the teacher) write the comments, then teach a smaller
+model (the student) to write them from the same dossiers, and plug the student in through the
+OpenAI-compatible provider.
+
+An answer written after engine probes can state facts that are only in the probe results, and a
+student must never be trained on targets that state things its input does not contain, or it
+learns to assert what it cannot see. So pick the shape that matches your student:
+
+- **A student without tool calling**: generate the dataset with `REVIEW_TOOLS=0`. Every record
+  then has `probesUsed: 0`, and `messages` is exactly what the app sends at inference.
+  Alternatively, keep a dataset made with probes and use `userWithChecks` in place of the user
+  message for the records that have it: it is the same request with the probe results appended.
+- **A student with tool calling**: rebuild the multi-turn exchange from `messages` and `probes`
+  (assistant tool call, tool result, then the final answer).
+
+Drop every record whose `unverified` list is not empty: the teacher named a move nothing backs.
+
+A student without tool calling works in the app: the engine tool is optional, and the adapter
+stops offering it when the server rejects tools.
+
+## Privacy
+
+When the coach is on, the moves and positions of the reviewed game, the players' names and
+ratings, and the engine's findings are sent to the configured provider (for the OpenAI-compatible
+provider, to the address set as base URL). Nothing is sent when the coach is off: the engine runs
+on your computer. API keys are stored unencrypted on your computer, like the app's other account
+tokens.

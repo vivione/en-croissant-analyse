@@ -36,6 +36,35 @@
     "builtin": true
   },
   "globals": {},
+  "overrides": [
+    {
+      "files": ["src/review/**/*.ts"],
+      "rules": {
+        "no-restricted-globals": [
+          "error",
+          {
+            "name": "process",
+            "message": "src/review runs in the app's webview as well as in Node: no Node globals."
+          },
+          {
+            "name": "Buffer",
+            "message": "src/review runs in the app's webview as well as in Node: no Node globals."
+          }
+        ],
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["node:*"],
+                "message": "src/review runs in the app's webview as well as in Node: no Node modules."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
   "ignorePatterns": [
     "public/**/*",
     "src-tauri/**/*",

@@ -16,11 +16,13 @@ import { useStore } from "zustand";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import Comment from "@/components/common/Comment";
 import { useDeleteMove } from "@/hooks/useDeleteMove";
-import { currentTabAtom } from "@/state/atoms";
+import { currentTabAtom, reviewBoardHintsAtom } from "@/state/atoms";
 import type { Annotation } from "@/utils/annotation";
 import { hasMorePriority, stripClock } from "@/utils/chess";
 import { getTabFile } from "@/utils/tabs";
 import { type TreeNode, treeIterator } from "@/utils/treeReducer";
+import { notationMark } from "../panels/review/gradeMeta";
+import { useMoveGrade } from "../panels/review/hooks";
 import MoveCell from "./MoveCell";
 import { TreeStateContext } from "./TreeStateContext";
 
@@ -164,6 +166,11 @@ function CompleteMoveCell({
     (a, b) => equal(a, b),
   );
   const goToMove = useStore(store, (s) => s.goToMove);
+  // Read here, not passed in: the notation's memoised parents would not re-render for it.
+  const { t } = useTranslation();
+  const grade = useMoveGrade(movePath);
+  const showReviewMarks = useAtomValue(reviewBoardHintsAtom);
+  const mark = showReviewMarks ? notationMark(t, grade) : undefined;
 
   const moveNumber = Math.ceil(halfMoves / 2);
   const isWhite = halfMoves % 2 === 1;
@@ -186,6 +193,7 @@ function CompleteMoveCell({
         e.preventDefault();
       }}
       fullWidth={tableLayout}
+      mark={mark}
       rightAccessory={
         tableLayout && scoreText ? (
           <Text component="span" size="xs" c="dimmed">
