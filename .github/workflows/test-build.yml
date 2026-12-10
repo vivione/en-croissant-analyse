@@ -1,6 +1,7 @@
 name: Test build
 # Installers of any commit for testing. Unlike the Release workflow it needs no signing key, so
-# the builds carry no updater signature and are not meant for distribution.
+# the builds carry no updater signature and are not meant for distribution. They also never look
+# for updates: an update would replace a test build with the official release.
 # - Push a tag that starts with "test-": the installers are attached to a draft pre-release,
 #   which only people with write access can see.
 # - Push a change to this file on any branch: the installers are kept for two weeks as artifacts
@@ -25,7 +26,9 @@ jobs:
           - platform: "macos-latest" # for Arm based macs (M1 and above).
             args: "--target aarch64-apple-darwin --bundles app,dmg"
             aix_target: "osx_arm64"
-          - platform: "macos-latest" # for Intel based macs.
+          # For Intel based macs, on an Intel runner: the Apple Silicon runners are often short
+          # of capacity, and a second job waiting for one may never start.
+          - platform: "macos-15-intel"
             args: "--target x86_64-apple-darwin --bundles app,dmg"
             aix_target: "osx_amd64"
           - platform: "ubuntu-24.04"
@@ -54,11 +57,9 @@ jobs:
             librsvg2-dev \
             patchelf
 
+      # Every job builds for the architecture of its own runner, so no extra Rust target is needed.
       - name: Rust setup
         uses: dtolnay/rust-toolchain@stable
-        with:
-          # Only install macos targets on macos runners
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
@@ -89,10 +90,11 @@ jobs:
           # Without a tag name the action only builds.
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
           releaseName: "Test build v__VERSION__ (${{ github.ref_name }})"
-          releaseBody: "Unofficial test build of commit ${{ github.sha }}. It is not signed for the app's updater and is not meant for distribution."
+          releaseBody: "Unofficial test build of commit ${{ github.sha }}. It is not signed for the app's updater, never looks for updates and is not meant for distribution."
           releaseDraft: true
           prerelease: true
-          # No signing key here: the updater artifacts, which need one, are left out.
+          # No signing key here: the updater artifacts, which need one, are left out. The same
+          # file turns the update check off.
           args: ${{ matrix.args }} --config src-tauri/tauri.test-build.conf.json
 
       - name: Keep the installers of a branch build
