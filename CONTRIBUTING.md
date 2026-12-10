@@ -65,6 +65,10 @@ The following steps will get you setup to contribute changes to this repo:
 
 - Builds the entire app from source. The built app can be found at [src-tauri/target/release](./src-tauri/target/release/)
 
+`pnpm tauri build --config src-tauri/tauri.test-build.conf.json`
+
+- Builds installers for testing: they need no signing key and never look for updates. The [Test build](./.github/workflows/test-build.yml) workflow builds them on GitHub for Windows, macOS and Linux when a tag that starts with `test-` is pushed, and attaches them to a draft pre-release
+
 ## Submitting a Pull Request
 
 - Implement your contributions (see the [Development](#development) section for more information)
