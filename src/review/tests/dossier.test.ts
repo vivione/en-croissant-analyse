@@ -200,11 +200,14 @@ function printedMoves(text: string): string[] {
         const engine = /^(?:\d+\. )?\[[^\]]+\] (.*?) \|/.exec(line);
         if (engine) {
             numbered(engine[1]);
-        } else if (/^(Captures available to|After .* can capture:)/.test(line)) {
+        } else if (
+            /^(Captures available to|(White|Black) captures|(White|Black) can take back)/.test(line)
+        ) {
             const list = line.slice(line.indexOf(": ") + 2);
             for (const m of list.matchAll(/(?:^|, )(\S+) \(/g)) moves.push(m[1]);
-            if (line.startsWith("After "))
-                numberedRuns(line.slice(0, line.indexOf(" can capture")));
+            for (const m of list.matchAll(/before the move: (\S+?)\)/g)) moves.push(m[1]);
+        } else if (line.startsWith("Material")) {
+            numberedRuns(line);
         } else if (line.startsWith("Checks available to")) {
             const list = line.slice(line.indexOf(": ") + 2).replace(/, and \d+ more$/, "");
             moves.push(...list.split(", "));
@@ -235,6 +238,7 @@ test("DEEP dossier of a mistake: sections, move, grade, numbers and lines", () =
         "ENGINE'S BEST MOVES IN THAT POSITION (depth 18)",
         "AFTER THE MOVE PLAYED (engine's best play for both sides, depth 18)",
         "CONTEXT",
+        "WHAT THE MOVE CHANGES (computed from the board; exact)",
     ]) {
         expect(text).toContain(`\n\n${title}`.slice(title === "REVIEW REQUEST" ? 2 : 0));
     }
@@ -282,8 +286,24 @@ test("DEEP dossier of a mistake: sections, move, grade, numbers and lines", () =
 
     const after = section(text, "AFTER THE MOVE PLAYED");
     expect(after).toContain("[+1.75] 4. Be2 Nf6 5. Nc3 Be7 6. O-O | no captures");
-    expect(after).toContain(
-        "After 3... Bg4 White can capture: dxe5 (pawn takes pawn; exchange on e5: ",
+    expect(after).not.toContain("can capture");
+
+    const changes = section(text, "WHAT THE MOVE CHANGES");
+    expect(changes.split("\n")).toEqual([
+        "WHAT THE MOVE CHANGES (computed from the board; exact)",
+        "Material: nothing is won or lost in the move played and the engine's line after it. Nothing is won or lost in the engine's first choice (3... exd4) and its line either.",
+        "From c8 the bishop defended: the pawn on b7.",
+        "The bishop no longer defends: the pawn on b7 (now undefended; not attacked).",
+        "From g4 the bishop now attacks: the knight on f3.",
+        "White captures made possible or bigger by the move: none",
+        "White captures of pieces that could already be won before the move: dxe5 (pawn takes pawn; exchange on e5 alone: +1)",
+    ]);
+    // The section sits between the move and the position before it.
+    expect(text.indexOf("WHAT THE MOVE CHANGES")).toBeGreaterThan(
+        text.indexOf("MOVE UNDER REVIEW"),
+    );
+    expect(text.indexOf("WHAT THE MOVE CHANGES")).toBeLessThan(
+        text.indexOf("POSITION BEFORE THE MOVE"),
     );
 
     expect(text).toContain("Previous move: 3. d4 by White (engine grade: best)");
@@ -356,7 +376,9 @@ test("a book move without engine data prints the opening and the structure, and 
     expect(d.candidates).toEqual([]);
     const text = renderMoveDossier(d);
     expectClean(text);
-    expect(text).toContain("Reader: neutral. Call the players White and Black.");
+    expect(text).toContain(
+        "Reader: neutral. Name the two sides by their colour, in the language of the answer.",
+    );
     expect(text).toContain("2. Nf3 - played by White\n");
     expect(text).toContain("Engine grade: book");
     expect(text).toContain("Opening position reached: King's Knight Opening");
@@ -834,4 +856,437 @@ test("summary series: a game set up after move 10 still gets its every-10-moves 
     expectClean(text);
     const at30 = Math.round(positions[6]?.winWhite as number);
     expect(text).toContain(`, after move 30: ${at30}%, end: `);
+});
+
+/** A one-move game from `fen` with the given engine lines (SAN, score) before and after the move. */
+function oneMove(
+    fen: string,
+    san: string,
+    before: [string, EngineScore][],
+    after: [string, EngineScore][],
+    tier: CoachTier,
+): MoveDossier {
+    const game = buildReviewGame(fen, [san], {});
+    const fenAfter = positionFen(game, 1);
+    const terminal = terminalAt(game, 1);
+    const positions: (PositionAnalysis | null)[] = [
+        analysedPosition(
+            0,
+            fen,
+            before.map(([moves, score], i) => pv(fen, moves, score, i + 1)),
+        ),
+        terminal !== null
+            ? terminalPosition(1, fenAfter, terminal)
+            : analysedPosition(
+                  1,
+                  fenAfter,
+                  after.map(([moves, score], i) => pv(fenAfter, moves, score, i + 1)),
+              ),
+    ];
+    return buildMoveDossier({
+        game,
+        positions,
+        moves: gradeAll(game, positions, 0),
+        ply: 1,
+        tier,
+        language: "English",
+        perspective: "both",
+        opening: null,
+    });
+}
+
+const E5_FEN = "rnbqkbnr/pppp1ppp/4p3/8/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2";
+
+test("WHAT THE MOVE CHANGES: a pawn taken and taken back is not a pawn lost", () => {
+    for (const tier of ["deep", "brief"] as const) {
+        const d = oneMove(
+            E5_FEN,
+            "e5",
+            [["d5 exd5 exd5", cp(20)]],
+            [["Nxe5 Qe7 d4 d6 Nf3 Qxe4+ Be2", cp(30)]],
+            tier,
+        );
+        const text = renderMoveDossier(d);
+        expectClean(text);
+        const changes = section(text, "WHAT THE MOVE CHANGES");
+        expect(changes).toContain(
+            "Material: nothing is won or lost in the move played and the engine's line after it, where White takes a pawn (3. Nxe5); Black takes a pawn (5... Qxe4+). Nothing is won or lost in the engine's first choice (2... d5) and its line either.",
+        );
+        expect(changes).toContain(
+            "White captures made possible or bigger by the move: Nxe5 (knight takes pawn; exchange on e5 alone: +1)",
+        );
+        expect(d.replyCaptures?.allowed.map((c) => c.san)).toEqual(["Nxe5"]);
+        expect(d.material?.played.net).toBe(0);
+        expect(d.material?.best?.net).toBe(0);
+        for (const move of printedMoves(text)) expect(d.knownMoves).toContain(move);
+        expect(printedMoves(changes)).toEqual(["Nxe5", "Qxe4", "d5", "Nxe5"]);
+    }
+});
+
+test("WHAT THE MOVE CHANGES: a BRIEF request prints the material, the lost defences and the new captures only", () => {
+    const f = opera();
+    const brief = section(renderMoveDossier(dossier(f, 6, "brief")), "WHAT THE MOVE CHANGES");
+    expect(brief.split("\n")).toEqual([
+        "WHAT THE MOVE CHANGES (computed from the board; exact)",
+        "Material: nothing is won or lost in the move played and the engine's line after it. Nothing is won or lost in the engine's first choice (3... exd4) and its line either.",
+        "The bishop no longer defends: the pawn on b7 (now undefended; not attacked).",
+    ]);
+});
+
+test("WHAT THE MOVE CHANGES: the line after the move loses material, the first choice does not", () => {
+    // The pawn on e4 was already undefended: 3. Bc4 does not cause Nxe4, it only fails to stop it.
+    const fen = "rnbqkb1r/pppp1ppp/5n2/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3";
+    const d = oneMove(
+        fen,
+        "Bc4",
+        [
+            ["Nc3 Nc6 d4", cp(30)],
+            ["Bc4 Nxe4 Nc3 Nxc3", cp(10)],
+        ],
+        [["Nxe4 Nc3 Nxc3 dxc3", cp(-10)]],
+        "deep",
+    );
+    const changes = section(renderMoveDossier(d), "WHAT THE MOVE CHANGES");
+    expect(changes).toContain(
+        "Material: in the move played and the engine's line after it, White loses 1 in material: Black takes a pawn (3... Nxe4) and a knight (4... Nxc3); White takes a knight (5. dxc3). In the engine's first choice (3. Nc3) and its line, nothing is won or lost.",
+    );
+    expect(changes).toContain(
+        "Black captures made possible or bigger by the move: none\nBlack captures of pieces that could already be won before the move: Nxe4 (knight takes pawn; exchange on e4 alone: +1)",
+    );
+});
+
+test("WHAT THE MOVE CHANGES: the first choice gives one net; a capture counts the move itself", () => {
+    const d = oneMove(
+        "rnbqkbnr/ppp2ppp/8/3pp3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 0 3",
+        "exd5",
+        [["exd5 Qxd5 Nc3", cp(40)]],
+        [["Qxd5 Nc3 Qe6", cp(40)]],
+        "deep",
+    );
+    const changes = section(renderMoveDossier(d), "WHAT THE MOVE CHANGES");
+    expect(changes).toContain(
+        "Material: nothing is won or lost in the move played (the engine's first choice) and the engine's line after it, where White takes a pawn (3. exd5); Black takes a pawn (3... Qxd5).",
+    );
+    // The recapture takes back what the move took: it is not a capture the move "made possible".
+    expect(changes).toContain("Black can take back on d5: Qxd5 (queen takes pawn)");
+    expect(changes).not.toContain("made possible");
+    // The line after the move counts the move's own capture, like the Material line.
+    expect(section(renderMoveDossier(d), "AFTER THE MOVE PLAYED")).toContain(
+        "| Black: pawn | counting the move played: material unchanged; balance afterwards: equal",
+    );
+});
+
+test("WHAT THE MOVE CHANGES: a line that ends in mate is not weighed in material", () => {
+    const fen = "r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3";
+    const mated = oneMove(
+        fen,
+        "Nf6",
+        [["g6 Qf3 Nf6", cp(0)]],
+        [["Qxf7#", { type: "mate", value: 1 }]],
+        "deep",
+    );
+    const text = renderMoveDossier(mated);
+    expectClean(text);
+    expect(section(text, "WHAT THE MOVE CHANGES")).toContain(
+        "Material: the engine's line after the move played ends in checkmate by White. In the engine's first choice (3... g6) and its line, nothing is won or lost. Material does not decide a line that ends in mate.",
+    );
+    const forced = oneMove(
+        fen,
+        "Nf6",
+        [["g6 Qf3 Nf6", cp(0)]],
+        [["Qxe5+ Qe7 Qxe7+", { type: "mate", value: 3 }]],
+        "brief",
+    );
+    expect(section(renderMoveDossier(forced), "WHAT THE MOVE CHANGES")).toContain(
+        "Material: the engine's line after the move played gives White a forced mate (#3). In the engine's first choice (3... g6) and its line, nothing is won or lost. Material does not decide a line that ends in mate.",
+    );
+});
+
+test("WHAT THE MOVE CHANGES: a move that ends the game has no material line and no captures", () => {
+    const f = opera();
+    const text = renderMoveDossier(dossier(f, 33, "deep", "white"));
+    const changes = section(text, "WHAT THE MOVE CHANGES");
+    expect(changes).not.toContain("Material");
+    expect(changes).not.toContain("captures that");
+    expect(changes).toContain(
+        "From d1 the rook defended no piece, so the move gives up no defence.",
+    );
+    expect(changes).toContain("From d8 the rook now attacks: the knight on b8 (undefended).");
+});
+
+test("WHAT THE MOVE CHANGES: castling reports only the other pieces' lines", () => {
+    const d = oneMove(
+        "4r1k1/8/8/8/2n5/8/4B3/4K2R w K - 0 1",
+        "O-O",
+        [["O-O Kh8", cp(0)]],
+        [["Kh8 Bxc4", cp(0)]],
+        "deep",
+    );
+    const changes = section(renderMoveDossier(d), "WHAT THE MOVE CHANGES");
+    expect(changes).not.toContain("From ");
+    expect(changes).toContain(
+        "New attacks by other White pieces: the bishop on e2 now attacks the knight on c4 (no longer pinned).",
+    );
+});
+
+test("WHAT THE MOVE CHANGES: a mover in check before the move gets the captures without a split", () => {
+    const d = oneMove(
+        "4k3/8/8/1B6/8/8/3n4/4K3 b - - 0 1",
+        "Ke7",
+        [["Ke7 Kxd2", cp(500)]],
+        [["Kxd2 Kd6", cp(500)]],
+        "brief",
+    );
+    expect(section(renderMoveDossier(d), "WHAT THE MOVE CHANGES")).toContain(
+        "White captures after the move: Kxd2 (king takes knight; exchange on d2 alone: +3)",
+    );
+});
+
+test("WHAT THE MOVE CHANGES: the moved piece's lines, deep and brief", () => {
+    const fen = "2r1kb1r/4pppp/5n2/p1p1n3/2PpB3/P6P/1P1P1P1P/RNB2RK1 w k - 1 16";
+    const deep = oneMove(fen, "Bb7", [["Bc2 e6", cp(-140)]], [["Nxc4 Bxc8", cp(-300)]], "deep");
+    const changes = section(renderMoveDossier(deep), "WHAT THE MOVE CHANGES");
+    expect(changes).toContain("From e4 the bishop defended: the knight on b1.");
+    expect(changes).toContain(
+        "The bishop no longer defends: the knight on b1 (still defended by the rook on a1; not attacked).",
+    );
+    expect(changes).toContain("From b7 the bishop now attacks: the rook on c8 (undefended).");
+    expect(changes).toContain("Black captures made possible or bigger by the move: none");
+    expect(changes).toContain(
+        "Black captures of pieces that could already be won before the move: Nxc4 (knight takes pawn; exchange on c4 alone: +1)",
+    );
+    expect(changes).not.toContain("pawn on c4");
+    const brief = section(
+        renderMoveDossier(
+            oneMove(fen, "Bb7", [["Bc2 e6", cp(-140)]], [["Nxc4 Bxc8", cp(-300)]], "brief"),
+        ),
+        "WHAT THE MOVE CHANGES",
+    );
+    expect(brief).not.toContain("From e4");
+    expect(brief).not.toContain("already be won");
+    expect(brief).not.toContain("made possible");
+});
+
+test("WHAT THE MOVE CHANGES: a rook that defended nothing says so", () => {
+    const fen = "1r2kb1r/4pppp/B7/p1p3n1/2Pp4/P2P3P/1P3P1P/RN3R1K w k - 0 21";
+    const d = oneMove(fen, "Re1", [["f4 Ne6", cp(40)]], [["Rxb2 Nd2", cp(-150)]], "deep");
+    const changes = section(renderMoveDossier(d), "WHAT THE MOVE CHANGES");
+    expect(changes).toContain("From f1 the rook defended: the knight on b1, the pawn on f2.");
+    expect(changes).toContain(
+        "The rook no longer defends: the pawn on f2 (now undefended; not attacked).",
+    );
+    expect(changes).toContain(
+        "of pieces that could already be won before the move: Nxh3 (knight takes pawn; exchange on h3 alone: +1), Rxb2 (rook takes pawn; exchange on b2 alone: +1)",
+    );
+    const pawn = oneMove(E5_FEN, "e5", [["d5 exd5", cp(20)]], [["Nxe5 Qe7", cp(30)]], "deep");
+    expect(section(renderMoveDossier(pawn), "WHAT THE MOVE CHANGES")).toContain(
+        "From e6 the pawn defended no piece, so the move gives up no defence.",
+    );
+});
+
+test("WHAT THE MOVE CHANGES: a promotion names the new piece and counts the promotion", () => {
+    const fen = "r2N4/4P1k1/8/7b/8/8/8/4K3 w - - 0 1";
+    const d = oneMove(fen, "e8=Q", [["e8=Q Bxe8", cp(0)]], [["Bxe8 Nf7", cp(0)]], "deep");
+    const changes = section(renderMoveDossier(d), "WHAT THE MOVE CHANGES");
+    expect(changes.split("\n").slice(1)).toEqual([
+        // Promoting gains 8, losing the queen costs 9: the pawn is lost.
+        "Material: in the move played (the engine's first choice) and the engine's line after it, White loses 1 in material: White promotes to a queen (1. e8=Q); Black takes a queen (1... Bxe8).",
+        "From e7 the pawn defended: the knight on d8.",
+        "The pawn (now a queen) no longer defends: nothing (from e8 it still defends the knight on d8).",
+        "From e8 the queen now attacks: the bishop on h5 (undefended).",
+        "Black captures made possible or bigger by the move: Bxe8 (bishop takes queen; exchange on e8 alone: +9)",
+    ]);
+});
+
+test("WHAT THE MOVE CHANGES: a piece with many defenders names two of them", () => {
+    const fen = "1r1qkbnr/3bpppp/Q1n5/p1p5/2Pp4/P2B3N/1P1P1PPP/RNB1K2R b KQk - 4 11";
+    const d = oneMove(
+        fen,
+        "Qc8",
+        [["Rb6 Qxb6 Qxb6", cp(-650)]],
+        [["Qxc8+ Rxc8", cp(-30)]],
+        "brief",
+    );
+    expect(section(renderMoveDossier(d), "WHAT THE MOVE CHANGES")).toContain(
+        "The queen no longer defends: the pawn on a5 (still defended by the knight on c6; attacked by the queen on a6); the pawn on e7 (still defended by the knight on c6, the king on e8 and 2 more; not attacked).",
+    );
+});
+
+/** A game of `sans` from `fen` whose last move is reviewed with the given lines before and after it. */
+function lastMove(
+    fen: string,
+    sans: string[],
+    before: [string, EngineScore][],
+    after: [string, EngineScore][],
+    tier: CoachTier,
+): MoveDossier {
+    const game = buildReviewGame(fen, sans, {});
+    const n = sans.length;
+    const positions: (PositionAnalysis | null)[] = game.plies.map((ply, i) =>
+        analysedPosition(
+            i,
+            ply.fenBefore,
+            i === n - 1
+                ? before.map(([moves, score], k) => pv(ply.fenBefore, moves, score, k + 1))
+                : [pv(ply.fenBefore, ply.san, cp(0), 1)],
+        ),
+    );
+    const fenAfter = positionFen(game, n);
+    positions.push(
+        analysedPosition(
+            n,
+            fenAfter,
+            after.map(([moves, score], k) => pv(fenAfter, moves, score, k + 1)),
+        ),
+    );
+    return buildMoveDossier({
+        game,
+        positions,
+        moves: gradeAll(game, positions, 0),
+        ply: n,
+        tier,
+        language: "English",
+        perspective: "both",
+        opening: null,
+    });
+}
+
+test("WHAT THE MOVE CHANGES: taking back after the opponent's capture is not a gain (12... Rxc8)", () => {
+    const fen = "1rq1kbnr/3bpppp/Q1n5/p1p5/2Pp4/P2B3N/1P1P1PPP/RNB1K2R w KQk - 5 12";
+    for (const tier of ["deep", "brief"] as const) {
+        const d = lastMove(
+            fen,
+            ["Qxc8+", "Rxc8"],
+            [
+                ["Rxc8 Bc2 e5 d3", cp(-139)],
+                ["Bxc8 Bc2 h6 d3", cp(-117)],
+            ],
+            [["Bc2 e5 d3 f5", cp(-138)]],
+            tier,
+        );
+        const text = renderMoveDossier(d);
+        expectClean(text);
+        expect(d.material?.from).toBe("12. Qxc8+");
+        expect(d.material?.played.net).toBe(0);
+        expect(section(text, "WHAT THE MOVE CHANGES")).toContain(
+            "Material, counted from before 12. Qxc8+: nothing is won or lost in the move played (the engine's first choice) and the engine's line after it, where White takes a queen (12. Qxc8+); Black takes a queen (12... Rxc8).",
+        );
+        expect(text).not.toContain("gains 9");
+        // The engine's own lines count from the same point.
+        expect(section(text, "ENGINE'S BEST MOVES")).toContain(
+            "1. [-1.39] 12... Rxc8 13. Bc2 e5 14. d3 | Black: queen | counted from before 12. Qxc8+: material unchanged; balance afterwards: equal",
+        );
+        for (const move of printedMoves(text)) expect(d.knownMoves).toContain(move);
+    }
+});
+
+test("WHAT THE MOVE CHANGES: 4. Nxd4 after 3... exd4 takes back a pawn", () => {
+    const d = lastMove(
+        "r1bqkbnr/pppp1ppp/2n5/4p3/3PP3/5N2/PPP2PPP/RNBQKB1R b KQkq - 0 3",
+        ["exd4", "Nxd4"],
+        [["Nxd4 Nf6 Nc3", cp(30)]],
+        [["Nf6 Nc3 Bb4", cp(30)]],
+        "deep",
+    );
+    const text = renderMoveDossier(d);
+    expect(section(text, "WHAT THE MOVE CHANGES")).toContain(
+        "Material, counted from before 3... exd4: nothing is won or lost in the move played (the engine's first choice) and the engine's line after it, where Black takes a pawn (3... exd4); White takes a pawn (4. Nxd4).",
+    );
+    expect(section(text, "AFTER THE MOVE PLAYED")).toContain(
+        "| no captures | counted from before 3... exd4: material unchanged; balance afterwards: equal",
+    );
+});
+
+test("WHAT THE MOVE CHANGES: a plain trade shows the recapture as taking back, not as a gain (8. Nxd4)", () => {
+    const fen = "r1b1k1nr/ppp2ppp/3p1q2/2b1p3/2BnP3/2NP1N1P/PPP2PP1/R1BQ1RK1 w kq - 2 8";
+    const deep = oneMove(
+        fen,
+        "Nxd4",
+        [["Nxd4 Bxd4 Nd5", cp(50)]],
+        [["Bxd4 Nd5 Qd8", cp(50)]],
+        "deep",
+    );
+    const text = renderMoveDossier(deep);
+    const changes = section(text, "WHAT THE MOVE CHANGES");
+    expect(changes).toContain(
+        "Material: nothing is won or lost in the move played (the engine's first choice) and the engine's line after it, where White takes a knight (8. Nxd4); Black takes a knight (8... Bxd4).",
+    );
+    expect(changes).toContain(
+        "Black can take back on d4: Bxd4 (bishop takes knight), exd4 (pawn takes knight)",
+    );
+    expect(changes).not.toContain("made possible");
+    const after = section(text, "AFTER THE MOVE PLAYED");
+    expect(after).toContain("counting the move played: material unchanged");
+    expect(after).not.toContain("sacrifice");
+    for (const move of printedMoves(text)) expect(deep.knownMoves).toContain(move);
+    const brief = section(
+        renderMoveDossier(
+            oneMove(fen, "Nxd4", [["Nxd4 Bxd4 Nd5", cp(50)]], [["Bxd4 Nd5 Qd8", cp(50)]], "brief"),
+        ),
+        "WHAT THE MOVE CHANGES",
+    );
+    expect(brief).not.toContain("Bxd4 (");
+    expect(brief).not.toContain("take back");
+});
+
+test("WHAT THE MOVE CHANGES: the line after a capture counts the capture, so taking a queen is no sacrifice", () => {
+    const d = oneMove(
+        "r1b1k2r/ppp1nppp/3p1q2/3Np3/2BbP3/3P3P/PPP2PP1/R1BQ1RK1 w kq - 2 10",
+        "Nxf6+",
+        [["Nxf6+ gxf6 c3", cp(670)]],
+        [["gxf6 c3 Bb6", cp(670)]],
+        "deep",
+    );
+    const text = renderMoveDossier(d);
+    expect(section(text, "AFTER THE MOVE PLAYED")).toContain(
+        "| Black: knight | counting the move played: White gains 6 in material; balance afterwards: White +6",
+    );
+    expect(text).not.toContain("sacrifice");
+    expect(section(text, "WHAT THE MOVE CHANGES")).toContain(
+        "Material: in the move played (the engine's first choice) and the engine's line after it, White gains 6 in material: White takes a queen (10. Nxf6+); Black takes a knight (10... gxf6).",
+    );
+});
+
+test("WHAT THE MOVE CHANGES: a line cut in the middle of an exchange on two squares gives no false net (3. Nc3)", () => {
+    // The real engine line after 3. Nc3 in g01: 7. Nxc6 Bxc3+ 8. bxc3 bxc6 trades on two squares.
+    const d = oneMove(
+        "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 0 3",
+        "Nc3",
+        [["Nxe5 Qe7 d4 d6", cp(158)]],
+        [["Nc6 d4 exd4 Nxd4 Nf6 Bg5 Bb4 Nxc6 Bxc3+ bxc3 bxc6 e5 Qe7 Qe2", cp(97)]],
+        "deep",
+    );
+    const changes = section(renderMoveDossier(d), "WHAT THE MOVE CHANGES");
+    expect(changes).toContain(
+        "Material: in the move played and the engine's line after it, nothing is won or lost: Black takes a pawn (4... exd4) and two knights (7... Bxc3+, 8... bxc6); White takes a pawn (5. Nxd4), a knight (7. Nxc6) and a bishop (8. bxc3).",
+    );
+    expect(changes).not.toContain("White gains 3");
+});
+
+test("WHAT THE MOVE CHANGES: a line that ends in mate without a mate score names the winner", () => {
+    // The first choice 3... Nf6 4. Qxf7# ends in mate although its score is not a mate score.
+    const d = oneMove(
+        "r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3",
+        "g6",
+        [["Nf6 Qxf7#", cp(0)]],
+        [["Qf3 Nf6", cp(0)]],
+        "deep",
+    );
+    expect(section(renderMoveDossier(d), "WHAT THE MOVE CHANGES")).toContain(
+        "The line of the engine's first choice (3... Nf6) ends in checkmate by White. Material does not decide a line that ends in mate.",
+    );
+});
+
+test("WHAT THE MOVE CHANGES: the Material line names at most three captures per side", () => {
+    const d = oneMove(
+        "4k3/pppppppp/8/8/8/8/R7/4K3 w - - 0 1",
+        "Rxa7",
+        [["Rxa7 Kf8", cp(900)]],
+        [["Kf8 Rxb7 Ke8 Rxc7 Kf8 Rxd7 Ke8", cp(1200)]],
+        "deep",
+    );
+    const material = section(renderMoveDossier(d), "WHAT THE MOVE CHANGES").split("\n")[1];
+    expect(material).toBe(
+        "Material: in the move played (the engine's first choice) and the engine's line after it, White gains 4 in material: White takes three pawns (1. Rxa7, 2. Rxb7, 3. Rxc7), and 1 more capture.",
+    );
 });

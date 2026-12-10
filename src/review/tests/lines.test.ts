@@ -59,6 +59,7 @@ test("annotateLine: a line without captures", () => {
         mateIn: null,
         endsInMate: false,
         truncated: false,
+        settled: true,
     });
     expect(formatLine(a, 2)).toBe("2. [+0.35] 1. e4 e5 2. Nf3 | no captures");
 });
@@ -183,4 +184,70 @@ test("annotateLine: mate scores and a line that ends in mate", () => {
     expect(cut.win).toBe(100);
     expect(cut.evalText).toBe("#-3");
     expect(annotateLine(INITIAL_FEN, long, "white", 10).win).toBe(0);
+});
+
+test("annotateLine with settle: the cut goes on through captures on other squares", () => {
+    // 5. Bxc6 dxc6 6. Nxe5 Nxe4: the last two captures are on two squares.
+    const moves = "e4 e5 Nf3 Nc6 Bb5 Nf6 Bxc6 dxc6 Nxe5 Nxe4";
+    const plain = annotateLine(INITIAL_FEN, line(INITIAL_FEN, moves, cp(0)), "white", 9);
+    expect(plain.san).toHaveLength(9);
+    expect(plain.materialDelta).toBe(1);
+    const settled = annotateLine(INITIAL_FEN, line(INITIAL_FEN, moves, cp(0)), "white", 9, {
+        settle: true,
+    });
+    expect(settled.san).toHaveLength(10);
+    expect(settled.materialDelta).toBe(0);
+    expect(settled.settled).toBe(true);
+});
+
+test("annotateLine with settle: a capture that starts after a quiet end is a new exchange", () => {
+    // Cut after 3... a6; 4. Bxc6 follows, but nothing was being exchanged at the cut.
+    const a = annotateLine(
+        INITIAL_FEN,
+        line(INITIAL_FEN, "e4 e5 Nf3 Nc6 Bb5 a6 Bxc6", cp(0)),
+        "white",
+        6,
+        { settle: true },
+    );
+    expect(a.san).toHaveLength(6);
+    expect(a.settled).toBe(true);
+    expect(a.materialText).toBe("no captures");
+    // A cut right after a capture, with two quiet plies after it, is settled.
+    const cut = annotateLine(
+        INITIAL_FEN,
+        line(INITIAL_FEN, "e4 d5 exd5 Nf6 c4 c6 dxc6", cp(0)),
+        "white",
+        3,
+        { settle: true },
+    );
+    expect(cut.san).toEqual(["e4", "d5", "exd5"]);
+    expect(cut.settled).toBe(true);
+    expect(formatLine(cut, 1)).toBe(
+        "1. [0.00] 1. e4 d5 2. exd5 ... | White: pawn | White gains 1 in material along this line; balance afterwards: White +1",
+    );
+});
+
+test("annotateLine with settle: a cut just after a capture is final only when the count holds two plies on", () => {
+    // Cut after 2. exd5; 2... Nf6 3. Bb5+ are quiet: the count two plies on is the same.
+    const a = annotateLine(
+        INITIAL_FEN,
+        line(INITIAL_FEN, "e4 d5 exd5 Nf6 Bb5+ c6 dxc6", cp(0)),
+        "white",
+        3,
+        { settle: true },
+    );
+    expect(a.settled).toBe(true);
+    // Cut after 2. exd5; after 2... c6 3. dxc6 the count has moved again.
+    const b = annotateLine(
+        INITIAL_FEN,
+        line(INITIAL_FEN, "e4 d5 exd5 c6 dxc6 Nxc6", cp(0)),
+        "white",
+        3,
+        { settle: true },
+    );
+    expect(b.san).toHaveLength(3);
+    expect(b.settled).toBe(false);
+    expect(b.materialText).toContain(
+        "captures go on after the last move shown, so this count is not final",
+    );
 });

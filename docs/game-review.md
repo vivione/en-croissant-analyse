@@ -331,13 +331,59 @@ All the numbers live in `src/review/constants.ts`:
 
 The model never analyses the position itself. For each move it gets a **dossier**: a plain-text
 request with the game and players, the move and its grade, the winning chances and evaluations,
-the position (FEN, every piece by square, material), the engine's lines from the position before
-the move and the line the engine expects after the move that was played, each played out move by
-move with what is captured along it and the material balance at the end, and the moves before and
-after it in the game. The system prompt tells the model to explain the move from these facts and
-to answer with a JSON object: a headline, an explanation, up to three alternatives and up to
-three chess themes. The request for the game summary holds the players, the result, the moves of
-the game, each side's accuracy and grades, how the winning chances moved, and the key moments.
+what the move changes on the board, the position (FEN, every piece by square, material), the
+engine's lines from the position before the move and the line the engine expects after the move
+that was played, each played out move by move with what is captured along it and the material
+balance at the end, and the moves before and after it in the game. The system prompt tells the
+model to explain the move from these facts and to answer with a JSON object: a headline, an
+explanation, up to three alternatives and up to three chess themes. The request for the game
+summary holds the players, the result, the moves of the game, each side's accuracy and grades, how
+the winning chances moved, and the key moments.
+
+The section "WHAT THE MOVE CHANGES (computed from the board; exact)" states the facts that models
+most often got wrong when they had to work them out:
+
+- **Material**: what the side that moved wins or loses in the move played plus the engine's line
+  after it, next to the same count for the engine's first choice, with every capture named by its
+  move (at most three per side). When the material ends level, the request says so and names the
+  captures of the line after the move played. When the previous move was a capture, the count
+  starts before it ("Material, counted from before 12. Qxc8+"), so that taking back a piece is not
+  counted as a gain; the material phrases after the engine's lines then count from the same point.
+  A line that ends in mate, or has a mate score, is reported as such instead of as a count. The
+  count covers the lines as the dossier prints them. For the dossier, a line that ends in the
+  middle of captures is extended while captures follow, on any square (by at most four plies);
+  when it still ends during an exchange, the request says that no count is given for it.
+- **The moved piece**: the own pieces it defended from its old square, those it no longer defends
+  (each with whether another piece still defends it and whether it is attacked), or a sentence
+  saying that it gives up no defence, and the pieces it newly defends and attacks from its new
+  square.
+- **The other pieces** (deep requests): attacks they gain because the move opened a line or
+  released a pin, and defences or attacks they lose because the moved piece stands in the way or
+  a piece is now pinned.
+- **The opponent's captures** that come out ahead in the exchange on their square, split into
+  those the move made possible or bigger and those on pieces that could already be won before it
+  (compared with what the opponent could have won had it been its turn before the move; when
+  another piece made that earlier capture, it is named). When the move itself captured, taking
+  the moved piece back for no more than it took is listed apart ("Black can take back on d4").
+
+"Defends" and "attacks" follow the rules of movement on the current board: sliders stop at the
+first piece, pawns act diagonally forward, a piece pinned to its own king acts only along the pin,
+kings are never listed as attacked. Castling reports the material, the other pieces' lines and the
+captures, not the king and rook themselves. A brief request prints the material line, the defences
+the moved piece gave up (when there are any) and the captures the move made possible (not the
+captures that only take back). Here is the
+section for 2... e5 after 1. e4 e6 2. Nf3, a deep request:
+
+```text
+WHAT THE MOVE CHANGES (computed from the board; exact)
+Material: nothing is won or lost in the move played and the engine's line after it, where White takes a pawn (3. Nxe5); Black takes a pawn (5... Qxe4+). Nothing is won or lost in the engine's first choice (2... d5) and its line either.
+From e6 the pawn defended no piece, so the move gives up no defence.
+White captures made possible or bigger by the move: Nxe5 (knight takes pawn; exchange on e5 alone: +1)
+```
+
+When the reader played neither side, the request asks the model to name the sides by their colour
+in the language of the answer ("les Blancs" and "les Noirs" in French). The summary request does
+the same.
 
 ### Two tiers
 
@@ -346,8 +392,9 @@ Every graded move that was not forced gets one comment; a forced move gets none.
 - **Brief** (best, excellent, good, book): one or two sentences, the engine's first line and the
   line of the move played, at most one alternative, low effort, at most 4000 output tokens.
 - **Deep** (brilliant, great, inaccuracy, miss, mistake, blunder): two to five sentences, all
-  engine lines, the captures and checks available, the pieces left to be taken, up to three
-  alternatives, medium effort, at most 12000 output tokens, and the engine tool.
+  engine lines, the captures and checks available, the pieces left to be taken, every line of
+  "WHAT THE MOVE CHANGES", up to three alternatives, medium effort, at most 12000 output tokens,
+  and the engine tool.
 
 Key moments are explained first, then the other moves in game order; the move you are looking at
 always jumps the queue. After all moves, the coach writes a short summary of the game with a few
@@ -477,6 +524,7 @@ on every run):
   "tier": "brief | deep",
   "classification": "mistake",
   "model": "claude-opus-5-5",
+  "dossierVersion": 2,
   "probesUsed": 1,
   "unverified": [],
   "messages": [
@@ -497,6 +545,11 @@ on every run):
   }
 }
 ```
+
+`dossierVersion` is the version of the request format (`DOSSIER_VERSION` in
+`src/review/dossier.ts`). It is raised whenever the text a model receives changes in substance.
+A model fine-tuned on records of one version expects requests of that version: serve it requests
+of the same version, or train it again on the new ones.
 
 The game summary adds one line of the same shape with `"id": "<gameKey>:summary"`,
 `"tier": "summary"`, `"classification": null`, `"probesUsed": 0`, `"probes": []` and no

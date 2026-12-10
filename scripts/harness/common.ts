@@ -2,6 +2,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { INITIAL_FEN } from "chessops/fen";
 import { parsePgn } from "chessops/pgn";
+import { DOSSIER_VERSION } from "@/review/dossier";
 import { buildReviewGame } from "@/review/game";
 import type { CoachTranscript, GameInfo, ReviewGame, ReviewResult } from "@/review/types";
 
@@ -64,6 +65,7 @@ export function datasetRecord(
         tier: transcript.tier,
         classification: ply === null ? null : (result.moves[ply]?.classification ?? null),
         model: transcript.model,
+        dossierVersion: DOSSIER_VERSION,
         probesUsed,
         unverified,
         messages: [

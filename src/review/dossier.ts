@@ -1,10 +1,24 @@
-import type { NormalMove } from "chessops/types";
-import { makeSquare, parseUci, roleToChar } from "chessops/util";
+import type { NormalMove, Role } from "chessops/types";
+import { makeSquare, opposite, parseUci, roleToChar } from "chessops/util";
+import {
+    type EarlierCapture,
+    type LineCause,
+    type LineChange,
+    type LostDefence,
+    type MoveChanges,
+    moveChanges,
+    type PieceRef,
+    type ReplyCaptures,
+    replyCaptures,
+} from "./changes";
 import { CLASS_ORDER, DOSSIER_LINE_PLIES, KEY_CLASSES } from "./constants";
 import {
     describeCapture,
     describeSacrifice,
+    countWord,
     describeTerminal,
+    formatSee,
+    joinAnd,
     type MoveFacts,
     moveFacts,
     pieceAt,
@@ -14,8 +28,16 @@ import {
     sideName,
 } from "./features";
 import { getPly, parsePosition, terminalAt } from "./game";
-import { type AnnotatedLine, annotateLine, formatLine, numberedLine } from "./lines";
-import { type CaptureInfo, legalCaptures } from "./material";
+import {
+    type AnnotatedLine,
+    annotateLine,
+    countedFrom,
+    formatLine,
+    type LineCapture,
+    lineCaptures,
+    numberedLine,
+} from "./lines";
+import { type CaptureInfo, legalCaptures, moveGain } from "./material";
 import { formatEval } from "./score";
 import type {
     CoachEntry,
@@ -33,7 +55,18 @@ import type {
     Terminal,
 } from "./types";
 
-const MAX_REPLY_CAPTURES = 4;
+/**
+ * Version of the request format: raise it whenever the text a model receives changes in
+ * substance (a section, a fact or a wording the model relies on), so that a model fine-tuned on
+ * one version is served requests of that version.
+ */
+export const DOSSIER_VERSION = 2;
+
+const MAX_CHANGES = 4;
+/** Captures named per side in the Material line. */
+const MAX_NAMED_CAPTURES = 3;
+/** Defenders and attackers named for one piece that lost a defence. */
+const MAX_NAMED_PIECES = 2;
 const CONTINUATION_PLIES = 4;
 const MAX_KEY_MOMENTS = 12;
 const SERIES_STEP = 10;
@@ -70,8 +103,12 @@ export interface MoveDossier {
     replyDepth: number | null;
     /** How the game ended at this move, when it did. */
     terminal: Terminal | null;
-    /** What the opponent can capture after the move (deep only; at most 4, SEE > 0 first). */
-    repliesCapturing: CaptureInfo[];
+    /** What the move changes in who defends and attacks what (see changes.ts). */
+    changes: MoveChanges;
+    /** The bottom line on material in the engine's lines; null when the game ends or there is no line after the move. */
+    material: MaterialFacts | null;
+    /** The opponent's winning captures after the move, new ones split from earlier ones; null when the game ends. */
+    replyCaptures: ReplyCaptures | null;
     /** The opponent's previous move. */
     previous: { text: string; classification: MoveClass | null } | null;
     /** The next plies actually played (numbered notation, at most 4 plies), "" at the end of the game. */
@@ -80,6 +117,115 @@ export interface MoveDossier {
     knownMoves: string[];
     /** "it leaves the knight on b5 to be taken (cxb5)" when the move is a sacrifice. */
     sacrificeText: string | null;
+}
+
+/** Material along one engine line, as the dossier shows it. */
+export interface LineMaterial {
+    /** Net change for the side that moved (pawn units), counted from `MaterialFacts.from`. */
+    net: number;
+    /** "ends in checkmate by White" / "gives White a forced mate (#3)"; null otherwise. */
+    mate: string | null;
+    /** False when captures go on right after the end of the line shown: no net is given then. */
+    settled: boolean;
+    captures: LineCapture[];
+}
+
+export interface MaterialFacts {
+    /**
+     * The first of the captures played just before the move ("12. Qxc8+"), when the previous ply
+     * captured: the nets are counted from the position before it, so that taking back is not
+     * counted as a gain. Null when the nets start at the position before the move.
+     */
+    from: string | null;
+    /** The move played and the engine's line after it. */
+    played: LineMaterial;
+    /** The engine's first choice, when the move played is not that line. */
+    best: (LineMaterial & { firstMove: string }) | null;
+    playedIsFirst: boolean;
+}
+
+/** Plies looked back for captures that the material count starts from. */
+const MAX_PRIOR_CAPTURES = 4;
+
+/** The captures (or promotions) played on the plies just before `p`, oldest first. */
+interface PriorCaptures {
+    /** Numbered first move of the run, null when the previous ply did not capture. */
+    from: string | null;
+    /** What they gained for `mover` (pawn units). */
+    gain: number;
+    captures: LineCapture[];
+}
+
+function priorCaptures(game: ReviewGame, p: number, mover: Color): PriorCaptures {
+    let first = p;
+    let gain = 0;
+    while (first > 1 && p - first < MAX_PRIOR_CAPTURES) {
+        const ply = getPly(game, first - 1);
+        const g = moveGain(parsePosition(ply.fenBefore), parseUci(ply.uci) as NormalMove);
+        if (g === 0) break;
+        gain += ply.color === mover ? g : -g;
+        first--;
+    }
+    if (first === p) return { from: null, gain: 0, captures: [] };
+    const start = getPly(game, first);
+    const uci = game.plies.slice(first - 1, p - 1).map((ply) => ply.uci);
+    return {
+        from: numberedLine(start.fenBefore, [start.san]),
+        gain,
+        captures: lineCaptures(start.fenBefore, uci),
+    };
+}
+
+function lineMate(line: AnnotatedLine, fen: string): string | null {
+    if (line.mateIn !== null && line.mateIn !== 0) {
+        const winner = line.mateIn > 0 ? "White" : "Black";
+        return line.endsInMate
+            ? `ends in checkmate by ${winner}`
+            : `gives ${winner} a forced mate (${line.evalText})`;
+    }
+    if (!line.endsInMate) return null;
+    const start = parsePosition(fen).turn;
+    const last = line.san.length % 2 === 1 ? start : opposite(start);
+    return `ends in checkmate by ${sideName(last)}`;
+}
+
+function materialFacts(
+    ply: ReviewPly,
+    prior: PriorCaptures,
+    ownGain: number,
+    facts: MoveFacts,
+    reply: AnnotatedLine,
+    first: AnnotatedLine | null,
+    playedRank: number | null,
+): MaterialFacts {
+    const own: LineCapture[] =
+        facts.captured !== null || facts.promotion !== null
+            ? [
+                  {
+                      color: ply.color,
+                      captured: facts.captured,
+                      promotion: facts.promotion,
+                      move: numberedLine(ply.fenBefore, [ply.san]),
+                  },
+              ]
+            : [];
+    const played: LineMaterial = {
+        net: prior.gain + ownGain + reply.materialDelta,
+        mate: lineMate(reply, ply.fenAfter),
+        settled: reply.settled,
+        captures: [...prior.captures, ...own, ...lineCaptures(ply.fenAfter, reply.uci)],
+    };
+    const best =
+        playedRank !== 1 && first !== null
+            ? {
+                  net: prior.gain + first.materialDelta,
+                  mate: lineMate(first, ply.fenBefore),
+                  settled: first.settled,
+                  captures: [...prior.captures, ...lineCaptures(ply.fenBefore, first.uci)],
+                  firstMove: numberedLine(ply.fenBefore, [first.firstMove]),
+              }
+            : null;
+    return { from: prior.from, played, best, playedIsFirst: playedRank === 1 };
 }
 
 /** SAN without check, mate and annotation suffixes. */
@@ -114,22 +260,44 @@ export function buildMoveDossier(args: {
     const lines = beforeAnalysis.lines;
     const playedLine = lines.find((line) => line.uci[0] === ply.uci);
     const playedRank = playedLine ? playedLine.multipv : null;
+    const settle = { settle: true };
+    const prior = priorCaptures(game, p, mover);
     const tierLines = lines.map((line) =>
-        annotateLine(ply.fenBefore, line, mover, DOSSIER_LINE_PLIES[tier]),
+        annotateLine(ply.fenBefore, line, mover, DOSSIER_LINE_PLIES[tier], settle),
     );
-    const bestLines =
+    // The lines' own material phrases count from where the Material line does.
+    const fromPrior = `counted from before ${prior.from}`;
+    const bestLines = (
         tier === "deep"
             ? tierLines
-            : tierLines.filter((line, i) => i === 0 || line.multipv === playedRank);
+            : tierLines.filter((line, i) => i === 0 || line.multipv === playedRank)
+    ).map((line) =>
+        prior.from !== null && prior.gain !== 0
+            ? countedFrom(line, mover, prior.gain, fromPrior)
+            : line,
+    );
 
     const terminal = afterAnalysis?.terminal ?? terminalAt(game, p);
     const replySource = terminal === null ? (afterAnalysis?.lines[0] ?? null) : null;
-    const reply = replySource
-        ? annotateLine(ply.fenAfter, replySource, mover, DOSSIER_LINE_PLIES[tier])
+    const replyLine = replySource
+        ? annotateLine(ply.fenAfter, replySource, mover, DOSSIER_LINE_PLIES[tier], settle)
         : null;
+    const ownGain = moveGain(beforePos, move);
 
-    const afterCaptures = terminal === null ? legalCaptures(parsePosition(ply.fenAfter)) : [];
-    const repliesCapturing = afterCaptures.slice(0, MAX_REPLY_CAPTURES);
+    const split = terminal === null ? replyCaptures(beforePos, move) : null;
+    const material = replyLine
+        ? materialFacts(ply, prior, ownGain, facts, replyLine, tierLines[0] ?? null, playedRank)
+        : null;
+    const replyOffset = prior.gain + ownGain;
+    const reply =
+        replyLine !== null && (replyOffset !== 0 || (prior.from !== null && ownGain !== 0))
+            ? countedFrom(
+                  replyLine,
+                  mover,
+                  replyOffset,
+                  prior.from !== null ? fromPrior : "counting the move played",
+              )
+            : replyLine;
 
     const previousPly = p >= 2 ? game.plies[p - 2] : null;
     const previous = previousPly
@@ -152,12 +320,26 @@ export function buildMoveDossier(args: {
     };
     game.plies.forEach((played) => add(played.san));
     for (const line of lines) {
-        annotateLine(ply.fenBefore, line, mover, DOSSIER_LINE_PLIES.deep).san.forEach(add);
+        annotateLine(ply.fenBefore, line, mover, DOSSIER_LINE_PLIES.deep, settle).san.forEach(add);
     }
     if (replySource) {
-        annotateLine(ply.fenAfter, replySource, mover, DOSSIER_LINE_PLIES.deep).san.forEach(add);
+        annotateLine(ply.fenAfter, replySource, mover, DOSSIER_LINE_PLIES.deep, settle).san.forEach(
+            add,
+        );
     }
-    for (const list of [before.captures, before.enPrise, repliesCapturing]) {
+    const listed = split
+        ? [
+              ...split.allowed.slice(0, MAX_CHANGES),
+              ...split.takeBack.slice(0, MAX_CHANGES),
+              ...split.already
+                  .slice(0, MAX_CHANGES)
+                  .flatMap((e) => (e.earlier ? [e.capture, e.earlier] : [e.capture])),
+          ]
+        : [];
+    // The opponent's best captures after the move, as version 1 listed them, stay known.
+    const afterCaptures =
+        terminal === null ? legalCaptures(parsePosition(ply.fenAfter)).slice(0, MAX_CHANGES) : [];
+    for (const list of [before.captures, before.enPrise, listed, afterCaptures]) {
         list.forEach((capture) => add(capture.san));
     }
     before.checks.forEach(add);
@@ -180,7 +362,9 @@ export function buildMoveDossier(args: {
         reply,
         replyDepth: reply ? (replySource?.depth ?? null) : null,
         terminal,
-        repliesCapturing: tier === "deep" ? repliesCapturing : [],
+        changes: moveChanges(beforePos, move),
+        material,
+        replyCaptures: split,
         previous,
         continuation,
         knownMoves: [...known],
@@ -235,7 +419,9 @@ function playersLine(info: GameInfo): string | null {
 }
 
 function readerLine(perspective: Color | "both"): string {
-    if (perspective === "both") return "Reader: neutral. Call the players White and Black.";
+    if (perspective === "both") {
+        return "Reader: neutral. Name the two sides by their colour, in the language of the answer.";
+    }
     const me = sideName(perspective);
     const them = sideName(perspective === "white" ? "black" : "white");
     return `Reader: played ${me}. Say "you" for ${me}'s moves and "your opponent" for ${them}'s.`;
@@ -391,14 +577,310 @@ function afterSection(d: MoveDossier): string[] {
         return out;
     }
     out.push(d.reply ? formatLine(d.reply, null) : NO_LINE);
-    if (d.tier === "deep" && d.repliesCapturing.length > 0) {
-        const played = numberedLine(d.ply.fenBefore, [d.ply.san]);
-        const opponent = sideName(d.ply.color === "white" ? "black" : "white");
+    return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the move changes
+// ---------------------------------------------------------------------------------------------
+
+function capitalise(text: string): string {
+    return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** "the knight on b1" */
+function pieceName(piece: PieceRef): string {
+    return `the ${piece.role} on ${makeSquare(piece.square)}`;
+}
+
+function capped(items: string[], separator = ", "): string {
+    const shown = items.slice(0, MAX_CHANGES);
+    const more = items.length - shown.length;
+    return more > 0
+        ? `${shown.join(separator)}${separator}and ${more} more`
+        : shown.join(separator);
+}
+
+/** "a pawn (3. Nxe5)", "two pawns (21... Rxb2, 22... Nxh3) and a rook (25... Nxb2)" */
+function counted(items: { role: Role; move: string }[]): string {
+    const groups = new Map<Role, string[]>();
+    for (const { role, move } of items) groups.set(role, [...(groups.get(role) ?? []), move]);
+    return joinAnd(
+        [...groups].map(([role, moves]) =>
+            moves.length === 1
+                ? `a ${role} (${moves[0]})`
+                : `${countWord(moves.length)} ${role}s (${moves.join(", ")})`,
+        ),
+    );
+}
+
+/**
+ * "White takes a pawn (3. Nxe5); Black takes a pawn (5... Qxe4+)", sides in order of their first
+ * capture, at most three moves named per side.
+ */
+function capturesText(captures: LineCapture[]): string {
+    const order: Color[] = [];
+    for (const c of captures) if (!order.includes(c.color)) order.push(c.color);
+    return order
+        .map((color) => {
+            const all = captures.filter((c) => c.color === color);
+            const mine = all.slice(0, MAX_NAMED_CAPTURES);
+            const takes = mine.flatMap((c) =>
+                c.captured ? [{ role: c.captured, move: c.move }] : [],
+            );
+            const promotes = mine.flatMap((c) =>
+                c.promotion ? [{ role: c.promotion, move: c.move }] : [],
+            );
+            const parts: string[] = [];
+            if (takes.length > 0) parts.push(`takes ${counted(takes)}`);
+            if (promotes.length > 0) parts.push(`promotes to ${counted(promotes)}`);
+            const more = all.length - mine.length;
+            const rest =
+                more > 0 ? `, and ${more} more ${more === 1 ? "capture" : "captures"}` : "";
+            return `${sideName(color)} ${parts.join(" and ")}${rest}`;
+        })
+        .join("; ");
+}
+
+function netText(net: number, mover: string): string {
+    if (net === 0) return "nothing is won or lost";
+    return net > 0 ? `${mover} gains ${net} in material` : `${mover} loses ${-net} in material`;
+}
+
+/**
+ * One sentence (lower case, without the final period) on one line's material: `head` names the
+ * moves counted, `lineName` the engine's line alone (the subject when it ends in mate).
+ */
+function lineMaterialText(
+    head: string,
+    lineName: string,
+    line: LineMaterial,
+    mover: string,
+): string {
+    if (line.mate !== null) return `${lineName} ${line.mate}`;
+    if (!line.settled) {
+        return `in ${head}, captures go on after the last move shown, so no count is given`;
+    }
+    const captures = line.captures.length > 0 ? `: ${capturesText(line.captures)}` : "";
+    return `in ${head}, ${netText(line.net, mover)}${captures}`;
+}
+
+/** A1: the bottom line on material, for the side that moved. */
+function materialText(d: MoveDossier): string | null {
+    const m = d.material;
+    if (m === null) return null;
+    const mover = sideName(d.ply.color);
+    const label = m.from !== null ? `Material, counted from before ${m.from}:` : "Material:";
+    const playedHead = m.playedIsFirst
+        ? "the move played (the engine's first choice) and the engine's line after it"
+        : "the move played and the engine's line after it";
+    const bestHead = m.best ? `the engine's first choice (${m.best.firstMove}) and its line` : null;
+    const level = (line: LineMaterial) => line.mate === null && line.settled && line.net === 0;
+    if (level(m.played) && (m.best === null || level(m.best))) {
+        const where =
+            m.played.captures.length > 0 ? `, where ${capturesText(m.played.captures)}` : "";
+        const either = bestHead !== null ? ` Nothing is won or lost in ${bestHead} either.` : "";
+        return `${label} nothing is won or lost in ${playedHead}${where}.${either}`;
+    }
+    const sentences = [
+        lineMaterialText(playedHead, "the engine's line after the move played", m.played, mover),
+    ];
+    if (m.best !== null && bestHead !== null) {
+        const bestLine = `the line of the engine's first choice (${m.best.firstMove})`;
+        sentences.push(capitalise(lineMaterialText(bestHead, bestLine, m.best, mover)));
+    }
+    const mate =
+        m.played.mate !== null || m.best?.mate != null
+            ? " Material does not decide a line that ends in mate."
+            : "";
+    return `${label} ${sentences.join(". ")}.${mate}`;
+}
+
+/** "the knight on c6 and the king on e8", "the knight on c6, the king on e8 and 2 more" */
+function fewPieces(pieces: PieceRef[]): string {
+    const shown = pieces.slice(0, MAX_NAMED_PIECES).map(pieceName);
+    const more = pieces.length - shown.length;
+    return more > 0 ? `${shown.join(", ")} and ${more} more` : joinAnd(shown);
+}
+
+function lostDefenceText(lost: LostDefence): string {
+    const status: string[] = [];
+    status.push(
+        lost.defenders.length > 0
+            ? `still defended by ${fewPieces(lost.defenders)}`
+            : "now undefended",
+    );
+    status.push(
+        lost.attackers.length > 0 ? `attacked by ${fewPieces(lost.attackers)}` : "not attacked",
+    );
+    return `${pieceName(lost.piece)} (${status.join("; ")})`;
+}
+
+/** A2 and A3: the moved piece. */
+function movedPieceLines(d: MoveDossier): string[] {
+    const m = d.changes.moved;
+    if (m === null) return [];
+    const deep = d.tier === "deep";
+    const from = makeSquare(m.before.square);
+    const to = makeSquare(m.after.square);
+    const was = `the ${m.before.role}`;
+    // A promoted pawn is named with what it became, so that "no longer" is about the new piece.
+    const name = m.before.role === m.after.role ? was : `${was} (now a ${m.after.role})`;
+    const out: string[] = [];
+    if (m.defended.length === 0) {
+        if (deep) {
+            out.push(`From ${from} ${was} defended no piece, so the move gives up no defence.`);
+        }
+    } else {
+        if (deep) {
+            out.push(`From ${from} ${was} defended: ${capped(m.defended.map(pieceName))}.`);
+        }
+        if (m.lost.length > 0) {
+            out.push(
+                `${capitalise(name)} no longer defends: ${capped(m.lost.map(lostDefenceText), "; ")}.`,
+            );
+        } else if (deep) {
+            out.push(
+                `${capitalise(name)} no longer defends: nothing (from ${to} it still defends ${joinAnd(m.defended.map(pieceName))}).`,
+            );
+        }
+    }
+    if (!deep) return out;
+    const after = `the ${m.after.role}`;
+    if (m.newDefends.length > 0) {
+        const verb = m.defended.length > 0 ? "now also defends" : "now defends";
+        out.push(`From ${to} ${after} ${verb}: ${capped(m.newDefends.map(pieceName))}.`);
+    }
+    if (m.newAttacks.length > 0) {
+        const items = m.newAttacks.map(
+            (t) => `${pieceName(t.piece)}${t.defended ? "" : " (undefended)"}`,
+        );
+        out.push(`From ${to} ${after} now attacks: ${capped(items)}.`);
+    }
+    return out;
+}
+
+function causeText(cause: LineCause | null): string {
+    if (cause === null) return "";
+    switch (cause.kind) {
+        case "opened":
+            return ` (the line through ${makeSquare(cause.square)} is open now)`;
+        case "unpinned":
+            return " (no longer pinned)";
+        case "blocked":
+            return ` (blocked by ${pieceName(cause.by)})`;
+        case "pinned":
+            return " (now pinned to its king)";
+    }
+}
+
+function lineChangeList(changes: LineChange[], verb: string): string {
+    return capped(
+        changes.map(
+            (c) => `${pieceName(c.piece)} ${verb} ${pieceName(c.target)}${causeText(c.cause)}`,
+        ),
+        "; ",
+    );
+}
+
+/** A4: the other pieces' lines through the squares of the move (deep only). */
+function otherPieceLines(d: MoveDossier): string[] {
+    const c = d.changes;
+    const mover = sideName(d.ply.color);
+    const opponent = sideName(opposite(d.ply.color));
+    const out: string[] = [];
+    if (c.newAttacks.length > 0) {
         out.push(
-            `After ${played} ${opponent} can capture: ${d.repliesCapturing.map(describeCapture).join(", ")}`,
+            `New attacks by other ${mover} pieces: ${lineChangeList(c.newAttacks, "now attacks")}.`,
+        );
+    }
+    // An attack on a piece the moved piece stopped defending is already named there.
+    const named = new Set(
+        (c.moved?.lost ?? []).flatMap((lost) =>
+            lost.attackers.map((a) => `${a.square}-${lost.piece.square}`),
+        ),
+    );
+    const exposed = c.exposed.filter((e) => !named.has(`${e.piece.square}-${e.target.square}`));
+    if (exposed.length > 0) {
+        out.push(
+            `New attacks on other ${mover} pieces: ${lineChangeList(exposed, "now attacks")}.`,
+        );
+    }
+    if (c.lostDefences.length > 0) {
+        out.push(
+            `Defences lost by other ${mover} pieces: ${lineChangeList(c.lostDefences, "no longer defends")}.`,
+        );
+    }
+    if (c.stoppedAttacks.length > 0) {
+        out.push(
+            `${opponent} attacks that stop: ${lineChangeList(c.stoppedAttacks, "no longer attacks")}.`,
         );
     }
     return out;
+}
+
+/** "Nxe5 (knight takes pawn; exchange on e5 alone: +1)": the number is for that one square. */
+function localCapture(capture: CaptureInfo, notes: string[] = []): string {
+    const square = makeSquare(capture.move.to);
+    const exchange = `exchange on ${square} alone: ${formatSee(capture.see)}`;
+    return `${capture.san} (${[`${capture.attacker} takes ${capture.victim}`, exchange, ...notes].join("; ")})`;
+}
+
+function earlierText(e: EarlierCapture): string {
+    const notes: string[] = [];
+    if (e.movedFrom !== null) {
+        notes.push(`the ${e.capture.victim} could already be won on ${makeSquare(e.movedFrom)}`);
+    }
+    if (e.earlier !== null) notes.push(`before the move: ${e.earlier.san}`);
+    return localCapture(e.capture, notes);
+}
+
+/** A5: the opponent's winning captures, new ones apart from those that were already there. */
+function replyCaptureLines(d: MoveDossier): string[] {
+    const split = d.replyCaptures;
+    if (split === null) return [];
+    const opponent = sideName(opposite(d.ply.color));
+    const deep = d.tier === "deep";
+    // Only captures that come out ahead on their square are listed; the number given with each
+    // is for the exchange on that square alone.
+    const out: string[] = [];
+    if (!split.compared) {
+        if (split.allowed.length > 0) {
+            out.push(
+                `${opponent} captures after the move: ${capped(split.allowed.map((c) => localCapture(c)))}`,
+            );
+        }
+    } else {
+        const made = `${opponent} captures made possible or bigger by the move`;
+        if (split.allowed.length > 0) {
+            out.push(`${made}: ${capped(split.allowed.map((c) => localCapture(c)))}`);
+        } else if (deep && split.already.length > 0) {
+            out.push(`${made}: none`);
+        }
+        if (deep && split.already.length > 0) {
+            out.push(
+                `${opponent} captures of pieces that could already be won before the move: ${capped(split.already.map(earlierText))}`,
+            );
+        }
+    }
+    if (deep && split.takeBack.length > 0) {
+        const square = makeSquare(split.takeBack[0].move.to);
+        const items = split.takeBack.map((c) => `${c.san} (${c.attacker} takes ${c.victim})`);
+        out.push(`${opponent} can take back on ${square}: ${capped(items)}`);
+    }
+    return out;
+}
+
+function changesSection(d: MoveDossier): string[] {
+    const lines: string[] = [];
+    const material = materialText(d);
+    if (material !== null) lines.push(material);
+    lines.push(...movedPieceLines(d));
+    if (d.tier === "deep") lines.push(...otherPieceLines(d));
+    lines.push(...replyCaptureLines(d));
+    return lines.length > 0
+        ? ["WHAT THE MOVE CHANGES (computed from the board; exact)", ...lines]
+        : [];
 }
 
 function contextSection(d: MoveDossier): string[] {
@@ -437,6 +919,7 @@ export function renderMoveDossier(dossier: MoveDossier, probes?: ProbeRecord[]):
         ],
         gameSection(dossier.info, dossier.opening),
         moveUnderReview(dossier),
+        changesSection(dossier),
         positionSection(dossier),
         bestMovesSection(dossier),
         afterSection(dossier),

@@ -56,7 +56,7 @@ export function sideName(color: Color): string {
     return color === "white" ? "White" : "Black";
 }
 
-function countWord(n: number): string {
+export function countWord(n: number): string {
     return n < NUMBER_WORDS.length ? NUMBER_WORDS[n] : String(n);
 }
 
@@ -77,7 +77,7 @@ export function joinAnd(items: string[]): string {
 }
 
 /** Board order used in every list: by file, then by rank (a1, a2, ..., b1, ...). */
-function byFileThenRank(a: Square, b: Square): number {
+export function byFileThenRank(a: Square, b: Square): number {
     return squareFile(a) - squareFile(b) || squareRank(a) - squareRank(b);
 }
 
