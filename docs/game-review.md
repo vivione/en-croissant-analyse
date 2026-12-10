@@ -509,6 +509,13 @@ target. The idea is to let a large model (the teacher) write the comments, then 
 model (the student) to write them from the same dossiers, and plug the student in through the
 OpenAI-compatible provider.
 
+Check the terms of the teacher before you train on its comments. Commercial API providers
+restrict what their models' answers may be used for: Anthropic's Commercial Terms, for example,
+forbid using the service "to build a competing product or service, including to train competing
+AI models". Whether your model counts is for the provider to say, not this document. An
+open-weight teacher under a permissive licence such as Apache 2.0 avoids the question: run it
+yourself or through a hosting service, with `REVIEW_PROVIDER=openai-compatible`.
+
 An answer written after engine probes can state facts that are only in the probe results, and a
 student must never be trained on targets that state things its input does not contain, or it
 learns to assert what it cannot see. So pick the shape that matches your student:
