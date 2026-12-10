@@ -34,6 +34,7 @@ import {
   useReview,
   useReviewEngine,
   useReviewTabId,
+  useRunningElsewhere,
   useTreeGameKey,
 } from "./hooks";
 import { UnverifiedIcon } from "./ReviewMoveCard";
@@ -150,6 +151,7 @@ function CoachSummary() {
   const coach = useReview((s) => s.coach);
   const engine = useReviewEngine();
   const coachAvailable = useCoachStatus().unavailable === null;
+  const elsewhere = useRunningElsewhere();
   const overview = useMemo(() => coachOverview(moves, coach), [moves, coach]);
 
   const retry = () => {
@@ -199,20 +201,23 @@ function CoachSummary() {
         <Text size="sm" c="red" style={WRAP_ANYWHERE}>
           {summary.error?.message ?? ""}
         </Text>
-        <Button
-          size="compact-xs"
-          variant="default"
-          disabled={running || !coachAvailable}
-          onClick={retry}
-        >
-          {t("Review.Coach.Retry")}
-        </Button>
+        {!elsewhere && (
+          <Button
+            size="compact-xs"
+            variant="default"
+            disabled={running || !coachAvailable}
+            onClick={retry}
+          >
+            {t("Review.Coach.Retry")}
+          </Button>
+        )}
       </Stack>
     );
   }
   // A summary that was never written (the run stopped during or just before it) stays reachable.
   if (
     !running &&
+    !elsewhere &&
     coachAvailable &&
     coachHalted === null &&
     plyCount >= 2 &&
@@ -240,7 +245,7 @@ function CoachSummary() {
           size="compact-xs"
           variant="default"
           leftSection={<IconSettings size="0.8rem" />}
-          onClick={() => navigate({ to: "/settings" })}
+          onClick={() => navigate({ to: "/settings", search: { tab: "aiCoach" } })}
         >
           {t("Review.Coach.OpenSettings")}
         </Button>

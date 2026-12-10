@@ -254,6 +254,57 @@ export function disposeReviewStore(tabId: string): void {
     stores.delete(tabId);
 }
 
+/**
+ * Tabs closed with the controller's `disposeReview`. A render or loader call of the closing tab can
+ * still arrive afterwards; without this it would rebuild a store that nothing frees again.
+ */
+const closedTabs = new Set<string>();
+
+export function markReviewTabClosed(tabId: string): void {
+    closedTabs.add(tabId);
+}
+
+/** A review is started in the tab again (an id is only reused by tests). */
+export function reopenReviewTab(tabId: string): void {
+    closedTabs.delete(tabId);
+}
+
+export function isReviewTabClosed(tabId: string): boolean {
+    return closedTabs.has(tabId);
+}
+
+/**
+ * Game key of the run in flight per tab, from its start until its final save has been written
+ * (kept by the controller): another tab showing the same game must not start the same paid work,
+ * and re-reads the file once the entry goes.
+ */
+const runningGames = new Map<string, string>();
+const runningGamesListeners = new Set<() => void>();
+
+export function setRunningGame(tabId: string, key: string | null): void {
+    if ((runningGames.get(tabId) ?? null) === key) return;
+    if (key === null) runningGames.delete(tabId);
+    else runningGames.set(tabId, key);
+    for (const listener of runningGamesListeners) listener();
+}
+
+/** For `useSyncExternalStore`: called whenever a run starts or ends in any tab. */
+export function subscribeRunningGames(listener: () => void): () => void {
+    runningGamesListeners.add(listener);
+    return () => {
+        runningGamesListeners.delete(listener);
+    };
+}
+
+/** A tab other than `tabId` has a run in flight for the game `key`. */
+export function isGameRunningElsewhere(tabId: string | null, key: string | null): boolean {
+    if (key === null || key === "") return false;
+    for (const [other, running] of runningGames) {
+        if (other !== tabId && running === key) return true;
+    }
+    return false;
+}
+
 function noop() {}
 
 /** A store that never changes, for components rendered outside an analysis tab. */

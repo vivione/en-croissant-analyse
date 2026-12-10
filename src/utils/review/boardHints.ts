@@ -1,7 +1,7 @@
 import type { DrawShape } from "@lichess-org/chessground/draw";
 import type { Key } from "@lichess-org/chessground/types";
 import type { NormalMove } from "chessops/types";
-import { kingCastlesTo, makeSquare, parseUci } from "chessops/util";
+import { kingCastlesTo, makeSquare, parseUci, rookCastlesTo } from "chessops/util";
 import type { Score } from "@/bindings";
 import { isCastling, normalizeUci, parsePosition } from "@/review/game";
 import type { MoveClass, MoveReview, PositionAnalysis, ReviewPly } from "@/review/types";
@@ -9,7 +9,9 @@ import { GRADE_STYLE } from "./grades";
 
 /**
  * From/to squares of a chessops-form UCI move as they should be drawn (castling: king's start ->
- * king's destination g1/c1/g8/c8). Null when the move is not legal in `fen`.
+ * king's destination g1/c1/g8/c8; in Chess960, when the king already stands there, the rook's
+ * start -> its destination, since an arrow from a square to itself is drawn as a ring). Null when
+ * the move is not legal in `fen`.
  */
 export function displaySquares(fen: string, uci: string): { from: string; to: string } | null {
     try {
@@ -17,10 +19,13 @@ export function displaySquares(fen: string, uci: string): { from: string; to: st
         const normalized = normalizeUci(pos, uci);
         if (normalized === null) return null;
         const move = parseUci(normalized) as NormalMove;
-        const to = isCastling(pos, move)
-            ? kingCastlesTo(pos.turn, move.to > move.from ? "h" : "a")
-            : move.to;
-        return { from: makeSquare(move.from), to: makeSquare(to) };
+        if (!isCastling(pos, move)) return { from: makeSquare(move.from), to: makeSquare(move.to) };
+        const side = move.to > move.from ? "h" : "a";
+        const kingTo = kingCastlesTo(pos.turn, side);
+        if (kingTo === move.from) {
+            return { from: makeSquare(move.to), to: makeSquare(rookCastlesTo(pos.turn, side)) };
+        }
+        return { from: makeSquare(move.from), to: makeSquare(kingTo) };
     } catch {
         // An unreadable FEN draws nothing, like an illegal move.
         return null;
@@ -121,7 +126,15 @@ export function computeBoardHints(args: {
         }
         if (!review.playedIsBest && review.best) {
             const squares = displaySquares(ply.fenBefore, review.best.uci);
-            if (squares !== null) {
+            const played = displaySquares(ply.fenBefore, ply.uci);
+            // Another promotion piece on the same squares: the arrow would cover the move played
+            // and say nothing; the move card names the engine's choice.
+            const samePath =
+                squares !== null &&
+                played !== null &&
+                squares.from === played.from &&
+                squares.to === played.to;
+            if (squares !== null && !samePath) {
                 shapes.push({
                     orig: squares.from as Key,
                     dest: squares.to as Key,

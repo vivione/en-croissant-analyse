@@ -126,23 +126,36 @@ function sessionNames(sessions: Session[]): Set<string> {
  * overwrites it on every move.
  */
 export function detectPerspective(headers: GameHeaders, sessions: Session[]): Color | "both" {
+    return detectPerspectiveDetail(headers, sessions).perspective;
+}
+
+/**
+ * `detectPerspective`, and whether it recognised anything: false for its last fallback, when no
+ * account and no game played in the app matched (then "both" is a default, not a finding).
+ */
+export function detectPerspectiveDetail(
+    headers: GameHeaders,
+    sessions: Session[],
+): { perspective: Color | "both"; recognised: boolean } {
     const names = sessionNames(sessions);
     const white = headers.white?.trim().toLowerCase() ?? "";
     const black = headers.black?.trim().toLowerCase() ?? "";
     const isWhite = white !== "" && names.has(white);
     const isBlack = black !== "" && names.has(black);
-    if (isWhite && isBlack) return "both";
-    if (isWhite) return "white";
-    if (isBlack) return "black";
+    if (isWhite && isBlack) return { perspective: "both", recognised: true };
+    if (isWhite) return { perspective: "white", recognised: true };
+    if (isBlack) return { perspective: "black", recognised: true };
 
     if (headers.site?.trim().toLowerCase() === "en croissant") {
-        if (headers.event?.trim().toLowerCase() === "engine match") return "both";
+        if (headers.event?.trim().toLowerCase() === "engine match") {
+            return { perspective: "both", recognised: true };
+        }
         const whiteRated = headerElo(headers.white_elo) !== null;
         const blackRated = headerElo(headers.black_elo) !== null;
-        if (whiteRated && !blackRated) return "black";
-        if (blackRated && !whiteRated) return "white";
+        if (whiteRated && !blackRated) return { perspective: "black", recognised: true };
+        if (blackRated && !whiteRated) return { perspective: "white", recognised: true };
     }
-    return "both";
+    return { perspective: "both", recognised: false };
 }
 
 /**

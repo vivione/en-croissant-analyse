@@ -29,27 +29,25 @@ function bareSan(san: string): string {
 
 /**
  * Whether clicking move `k` of `line`, which starts at position `i` of the reviewed game, may add
- * it to the tree. Blocked when the tree no longer is the reviewed game up to position `i`, and
- * when the click would play past the last move of the game: `makeMoves` appends after the last
- * main-line node as main line, which would lengthen the game itself (and autosave would write
- * the extra moves into the user's file).
+ * it to the tree. `mainline` is the SANs of the tree's main line (root excluded). Blocked when the
+ * tree no longer is the reviewed game up to position `i`, and when the moves the click would play
+ * follow the tree's main line to its last node and go on: `makeMoves` appends after the last
+ * main-line node as main line, which would lengthen the game itself (and autosave would write the
+ * extra moves into the user's file). The tree's end, not the reviewed game's, decides: the user
+ * may have cut the game after the review.
  */
 export function lineClick(
-    game: ReviewGame,
+    mainline: readonly string[],
     treeMatch: number,
     i: number,
     line: ReviewLine,
     k: number,
 ): "play" | "blocked" {
-    const n = game.plies.length;
+    const n = mainline.length;
     if (!Number.isInteger(i) || i < 0 || i > n || i > treeMatch) return "blocked";
     if (!Number.isInteger(k) || k < 0 || k >= line.san.length) return "blocked";
     let m = 0;
-    while (
-        m < line.san.length &&
-        i + m < n &&
-        bareSan(line.san[m]) === bareSan(game.plies[i + m].san)
-    ) {
+    while (m < line.san.length && i + m < n && bareSan(line.san[m]) === bareSan(mainline[i + m])) {
         m++;
     }
     return i + m === n && k >= m ? "blocked" : "play";

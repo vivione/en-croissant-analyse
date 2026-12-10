@@ -13,21 +13,30 @@ import type {
     ReviewEngine,
     ReviewGame,
 } from "@/review/types";
-import { getReviewStore, peekReviewStore } from "@/state/store/review";
+import {
+    getReviewStore,
+    isGameRunningElsewhere,
+    isReviewTabClosed,
+    peekReviewStore,
+    subscribeRunningGames,
+} from "@/state/store/review";
 import type { LocalEngine } from "@/utils/engines";
 import type { CoachAvailability, CoachSetup } from "../review/coachSetup";
 import {
     __setReviewControllerDeps,
-    CHECKPOINT_INTERVAL_MS,
     cancelReview,
+    CHECKPOINT_INTERVAL_MS,
     consumeReviewAutoStart,
     discardReview,
     disposeReview,
     ensureReviewLoaded,
+    flushReviewCheckpoints,
     focusReviewPly,
     isReviewRunning,
+    refreshReviewFromDisk,
     requestReviewAutoStart,
     retryReviewCoach,
+    saveReviewsOnUnload,
     startReview,
 } from "../review/controller";
 import { isSavable, parseSavedReview, serializeReview } from "../review/persistence";
@@ -1021,4 +1030,220 @@ test("requestReviewAutoStart / consumeReviewAutoStart: true once, false after di
     requestReviewAutoStart(tab);
     disposeReview(tab);
     expect(consumeReviewAutoStart(tab)).toBe(false);
+});
+
+test("disposeReview marks the tab closed; a new start in it reopens it", async () => {
+    const tab = newTab();
+    await start(tab);
+    expect(isReviewTabClosed(tab)).toBe(false);
+    disposeReview(tab);
+    expect(isReviewTabClosed(tab)).toBe(true);
+    await start(tab);
+    expect(isReviewTabClosed(tab)).toBe(false);
+    disposeReview(tab);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Closing the app
+// ---------------------------------------------------------------------------------------------
+
+/** A tab in its coach phase with one comment written to disk and a second one waiting for the throttle. */
+async function runWithThrottledComment(): Promise<{
+    tab: string;
+    llm: FakeLlm;
+    run: Promise<void>;
+}> {
+    const tab = newTab();
+    const llm = new FakeLlm();
+    llm.mode = "hold";
+    env.llm = llm;
+    const run = start(tab);
+    await flush();
+    llm.releaseMoves(1);
+    await flush();
+    vi.advanceTimersByTime(300);
+    llm.releaseMoves(1);
+    await flush();
+    const written = env.saves[env.saves.length - 1].statuses.filter((x) => x === "done");
+    expect(written).toHaveLength(1);
+    return { tab, llm, run };
+}
+
+async function endRun(tab: string, llm: FakeLlm, run: Promise<void>): Promise<void> {
+    cancelReview(tab);
+    llm.releaseAll();
+    await run;
+    disposeReview(tab);
+}
+
+test("flushReviewCheckpoints writes the comments the throttle still holds, at once", async () => {
+    const { tab, llm, run } = await runWithThrottledComment();
+    const count = env.saves.length;
+    await flushReviewCheckpoints();
+    expect(env.saves).toHaveLength(count + 1);
+    expect(env.saves[count].statuses.filter((x) => x === "done")).toHaveLength(2);
+    // The trailing write is not made again afterwards.
+    await vi.advanceTimersByTimeAsync(CHECKPOINT_INTERVAL_MS);
+    await flush();
+    expect(env.saves).toHaveLength(count + 1);
+    await endRun(tab, llm, run);
+});
+
+test("flushReviewCheckpoints resolves only once the queued write is on disk", async () => {
+    const { tab, llm, run } = await runWithThrottledComment();
+    const gate = deferred();
+    env.saveGate = gate.promise;
+    let resolved = false;
+    const flushing = flushReviewCheckpoints().then(() => {
+        resolved = true;
+    });
+    await flush();
+    expect(resolved).toBe(false);
+    gate.resolve();
+    await flushing;
+    const file = parseSavedReview(env.files.get(GAME.key) as string, GAME.key);
+    expect(file?.result.coach.filter((c) => c?.status === "done")).toHaveLength(2);
+    env.saveGate = null;
+    await endRun(tab, llm, run);
+});
+
+test("a page that goes away saves the comments the throttle still holds", async () => {
+    const { tab, llm, run } = await runWithThrottledComment();
+    const unregister = saveReviewsOnUnload();
+    const count = env.saves.length;
+    window.dispatchEvent(new Event("beforeunload"));
+    await flush();
+    expect(env.saves).toHaveLength(count + 1);
+    expect(env.saves[count].statuses.filter((x) => x === "done")).toHaveLength(2);
+    unregister();
+    window.dispatchEvent(new Event("beforeunload"));
+    await flush();
+    expect(env.saves).toHaveLength(count + 1);
+    await endRun(tab, llm, run);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Two tabs on one game
+// ---------------------------------------------------------------------------------------------
+
+test("a run in one tab blocks a coach retry on the same game in another tab", async () => {
+    const a = newTab();
+    const llm = new FakeLlm();
+    llm.mode = "hold";
+    env.llm = llm;
+    let notified = 0;
+    const unsubscribe = subscribeRunningGames(() => {
+        notified++;
+    });
+    const run = start(a);
+    await flush();
+    expect(notified).toBe(1);
+    expect(isGameRunningElsewhere("other", GAME.key)).toBe(true);
+    expect(isGameRunningElsewhere(a, GAME.key)).toBe(false);
+    // The engine-pass checkpoint is on disk: the second tab loads it.
+    const b = newTab();
+    await expect(ensureReviewLoaded(b, GAME.key)).resolves.toBe(true);
+    const requests = llm.requests;
+    await retryReviewCoach({ tabId: b, engine: null });
+    await flush();
+    expect(getReviewStore(b).getState().running).toBe(false);
+    expect(llm.requests).toBe(requests);
+
+    llm.mode = "answer";
+    llm.releaseAll();
+    await run;
+    await flush();
+    expect(notified).toBe(2);
+    expect(isGameRunningElsewhere(b, GAME.key)).toBe(false);
+    unsubscribe();
+    disposeReview(a);
+    disposeReview(b);
+});
+
+test("the running entry goes only once the final save is written", async () => {
+    const a = newTab();
+    const gate = deferred();
+    const run = start(a);
+    env.saveGate = gate.promise;
+    await flush();
+    expect(getReviewStore(a).getState().running).toBe(false);
+    expect(isGameRunningElsewhere("other", GAME.key)).toBe(true);
+    gate.resolve();
+    await run;
+    expect(isGameRunningElsewhere("other", GAME.key)).toBe(false);
+    disposeReview(a);
+});
+
+test("a tab that loaded a checkpoint takes over the newer file, keeping its place", async () => {
+    const a = newTab();
+    const llm = new FakeLlm();
+    llm.mode = "hold";
+    env.llm = llm;
+    const run = start(a);
+    await flush();
+    const b = newTab();
+    await ensureReviewLoaded(b, GAME.key);
+    expect(
+        getReviewStore(b)
+            .getState()
+            .coach.some((c) => c?.status === "done"),
+    ).toBe(false);
+    getReviewStore(b).getState().setTreeMatch(6);
+    getReviewStore(b).getState().setLastPly(3);
+
+    vi.setSystemTime(Date.now() + 1000);
+    llm.mode = "answer";
+    llm.releaseAll();
+    await run;
+    await flush();
+    await refreshReviewFromDisk(b);
+    const sb = getReviewStore(b).getState();
+    expect(sb.phase).toBe("done");
+    expect(statuses(b)).toEqual(statuses(a));
+    expect(sb.running).toBe(false);
+    expect(sb.lastPly).toBe(3);
+    expect(sb.treeMatch).toBe(6);
+    disposeReview(a);
+    disposeReview(b);
+});
+
+test("a tab does not take back its own final save after its run", async () => {
+    const tab = newTab();
+    const llm = new FakeLlm();
+    llm.mode = "hold";
+    env.llm = llm;
+    const run = start(tab);
+    await flush();
+    vi.setSystemTime(Date.now() + 60_000);
+    const gate = deferred();
+    env.saveGate = gate.promise;
+    llm.mode = "answer";
+    llm.releaseAll();
+    await flush();
+    const store = getReviewStore(tab);
+    expect(store.getState().running).toBe(false);
+    const game = store.getState().game;
+    // The loader refreshes as soon as `running` turns false, before the final write is done.
+    const refresh = refreshReviewFromDisk(tab);
+    gate.resolve();
+    env.saveGate = null;
+    await run;
+    await refresh;
+    expect(store.getState().game).toBe(game);
+    disposeReview(tab);
+});
+
+test("refreshReviewFromDisk does nothing while the tab itself runs", async () => {
+    await seedSavedReview();
+    const tab = newTab();
+    env.engineScript = { gate: deferred().promise };
+    const run = start(tab);
+    await flush();
+    const loads = env.loads;
+    await refreshReviewFromDisk(tab);
+    expect(env.loads).toBe(loads);
+    expect(getReviewStore(tab).getState().running).toBe(true);
+    cancelReview(tab);
+    await run;
+    disposeReview(tab);
 });

@@ -66,6 +66,7 @@ import { check } from "@tauri-apps/plugin-updater";
 import ErrorComponent from "@/components/ErrorComponent";
 import { getDatabasesDir, getDocumentDir, getEnginesDir, getPuzzlesDir } from "@/utils/directories";
 import { initUserAgent } from "@/utils/http";
+import { saveReviewsOnUnload } from "@/utils/review/controller";
 import { routeTree } from "./routeTree.gen";
 
 export type Dirs = {
@@ -232,6 +233,9 @@ export default function App() {
   const setDatabaseConversionState = useSetAtom(databaseConversionStateAtom);
 
   useAppStartup();
+
+  // A page that goes away (a reload) saves the reviews in flight on its way out, as far as it can.
+  useEffect(() => saveReviewsOnUnload(), []);
 
   useEffect(() => {
     document.documentElement.style.fontSize = `${fontSize}%`;

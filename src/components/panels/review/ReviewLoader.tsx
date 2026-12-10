@@ -3,13 +3,18 @@ import { IconX } from "@tabler/icons-react";
 import { useContext, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { TreeStateContext } from "@/components/common/TreeStateContext";
-import { ensureReviewLoaded, focusReviewPly } from "@/utils/review/controller";
+import {
+  ensureReviewLoaded,
+  focusReviewPly,
+  refreshReviewFromDisk,
+} from "@/utils/review/controller";
 import { treeMatch } from "@/utils/review/fromTree";
 import {
   useCurrentReviewPly,
   useReview,
   useReviewStoreApi,
   useReviewTabId,
+  useRunningElsewhere,
   useTreeGameKey,
 } from "./hooks";
 
@@ -35,14 +40,23 @@ export default function ReviewLoader() {
   const engineErrorSeen = useReview((s) => s.engineErrorSeen);
   const engineName = useReview((s) => s.meta?.engineName ?? "");
   const ply = useCurrentReviewPly();
+  const elsewhere = useRunningElsewhere();
 
   // `running` and `gameKey` are dependencies on purpose: a load refused while another review was
   // running is retried when it ends, and a discarded review is looked up again (its file is gone
-  // by then, the controller queues the read behind the delete).
+  // by then, the controller queues the read behind the delete). `elsewhere` too: the file another
+  // tab writes for this game appears, or changes, when its run ends.
   useEffect(() => {
     if (tabId === null || running || gameKey === treeKey || !isReviewableKey(treeKey)) return;
     void ensureReviewLoaded(tabId, treeKey);
-  }, [tabId, treeKey, running, gameKey]);
+  }, [tabId, treeKey, running, gameKey, elsewhere]);
+
+  // On every mount (each tab switch) and whenever a run on this game ends in another tab: a review
+  // loaded from a checkpoint of that run is replaced by what the file holds now.
+  useEffect(() => {
+    if (tabId === null || running) return;
+    void refreshReviewFromDisk(tabId);
+  }, [tabId, running, elsewhere]);
 
   // The key changes exactly when the main line does; the root is read here, not subscribed to.
   useEffect(() => {

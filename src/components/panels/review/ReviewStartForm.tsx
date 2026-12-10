@@ -23,7 +23,7 @@ import { enginesAtom, type ReviewSettings, reviewSettingsAtom, sessionsAtom } fr
 import type { LocalEngine } from "@/utils/engines";
 import { useCoachStatus } from "@/utils/review/coachSetup";
 import { consumeReviewAutoStart, startReview } from "@/utils/review/controller";
-import { detectPerspective, gameFromTree } from "@/utils/review/fromTree";
+import { detectPerspectiveDetail, gameFromTree } from "@/utils/review/fromTree";
 import { RAW } from "./fallbackText";
 import { useReview, useReviewTabId, useTreeGameKey } from "./hooks";
 
@@ -87,7 +87,7 @@ export default function ReviewStartForm() {
 
   const engine =
     localEngines.find((e) => e.id === engineId) ?? defaultEngine(localEngines, settings.engine);
-  const detected = detectPerspective(headers, sessions);
+  const { perspective: detected, recognised } = detectPerspectiveDetail(headers, sessions);
 
   function sideLabel(side: "white" | "black" | "both"): string {
     switch (side) {
@@ -230,7 +230,9 @@ export default function ReviewStartForm() {
         />
         {perspective === "auto" && (
           <Text size="xs" c="dimmed" mt={4}>
-            {t("Review.Perspective.Detected", { ...RAW, side: sideLabel(detected) })}
+            {recognised
+              ? t("Review.Perspective.Detected", { ...RAW, side: sideLabel(detected) })
+              : t("Review.Perspective.Undetected")}
           </Text>
         )}
       </div>
@@ -248,7 +250,7 @@ export default function ReviewStartForm() {
             size="compact-sm"
             variant="default"
             leftSection={<IconSettings size="0.9rem" />}
-            onClick={() => navigate({ to: "/settings" })}
+            onClick={() => navigate({ to: "/settings", search: { tab: "aiCoach" } })}
           >
             {t("Review.Coach.OpenSettings")}
           </Button>

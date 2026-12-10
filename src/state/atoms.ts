@@ -286,6 +286,16 @@ export const aiCoachAnthropicModelAtom = atomWithStorage<string>(
 export const aiCoachOpenAiKeyAtom = atomWithStorage<string>("ai-coach-openai-key", "", undefined, {
     getOnInit: true,
 });
+/**
+ * Origin (scheme, host, port) of the base URL the OpenAI-compatible key was entered for: the key
+ * is only sent there. "" = not recorded yet (a key stored before this setting existed).
+ */
+export const aiCoachOpenAiKeyOriginAtom = atomWithStorage<string>(
+    "ai-coach-openai-key-origin",
+    "",
+    undefined,
+    { getOnInit: true },
+);
 export const aiCoachOpenAiBaseUrlAtom = atomWithStorage<string>(
     "ai-coach-openai-base-url",
     "",

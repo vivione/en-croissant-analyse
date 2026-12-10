@@ -1,6 +1,6 @@
 import { makeSquare } from "chessops";
 import { useAtomValue } from "jotai";
-import { useContext, useMemo } from "react";
+import { useContext, useMemo, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 import { TreeStateContext } from "@/components/common/TreeStateContext";
 import type { MoveClass } from "@/review/types";
@@ -8,8 +8,11 @@ import { enginesAtom, reviewBoardHintsAtom } from "@/state/atoms";
 import {
     EMPTY_REVIEW_STORE,
     getReviewStore,
+    isGameRunningElsewhere,
+    isReviewTabClosed,
     type ReviewStore,
     type ReviewStoreState,
+    subscribeRunningGames,
 } from "@/state/store/review";
 import { getMoveDestination } from "@/utils/chess";
 import type { LocalEngine } from "@/utils/engines";
@@ -23,10 +26,13 @@ export function useReviewTabId(): string | null {
     return useContext(ReviewTabContext);
 }
 
-/** The tab's review store, or a store that never changes outside an analysis tab. */
+/**
+ * The tab's review store, or a store that never changes outside an analysis tab and in a tab that
+ * was just closed (a render can still arrive after `disposeReview`).
+ */
 export function useReviewStoreApi(): ReviewStore {
     const tabId = useReviewTabId();
-    return tabId === null ? EMPTY_REVIEW_STORE : getReviewStore(tabId);
+    return tabId === null || isReviewTabClosed(tabId) ? EMPTY_REVIEW_STORE : getReviewStore(tabId);
 }
 
 export function useReview<T>(selector: (s: ReviewStoreState) => T): T {
@@ -58,6 +64,20 @@ export function useMoveGrade(movePath: number[]): MoveClass | null {
 export function useTreeGameKey(): string {
     const store = useContext(TreeStateContext)!;
     return useStore(store, (s) => treeGameKey(s.root));
+}
+
+/**
+ * Another tab has a run in flight for the game this tab shows or the review it holds: this tab
+ * must not start the same paid work. Updates by itself when that run starts or ends.
+ */
+export function useRunningElsewhere(): boolean {
+    const tabId = useReviewTabId();
+    const treeKey = useTreeGameKey();
+    const gameKey = useReview((s) => s.gameKey);
+    return useSyncExternalStore(
+        subscribeRunningGames,
+        () => isGameRunningElsewhere(tabId, treeKey) || isGameRunningElsewhere(tabId, gameKey),
+    );
 }
 
 /** What the board draws for the current node. */

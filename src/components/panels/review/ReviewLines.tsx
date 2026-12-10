@@ -8,7 +8,7 @@ import { TreeStateContext } from "@/components/common/TreeStateContext";
 import { formatEval } from "@/review/score";
 import { moveNotationTypeAtom } from "@/state/atoms";
 import type { CoachAlternative, EngineScore, ReviewLine } from "@/review/types";
-import { pathOfPly } from "@/utils/review/fromTree";
+import { mainlineSans, pathOfPly } from "@/utils/review/fromTree";
 import { addPieceSymbol } from "@/utils/annotation";
 import { lineClick } from "@/utils/review/reviewNav";
 import { WRAP_ANYWHERE } from "./display";
@@ -95,6 +95,8 @@ function LineRow({
   const treeStore = useContext(TreeStateContext)!;
   const goToMove = useStore(treeStore, (s) => s.goToMove);
   const makeMoves = useStore(treeStore, (s) => s.makeMoves);
+  // Joined: a string is a stable snapshot, the array would be new on every tree update.
+  const mainline = useStore(treeStore, (s) => mainlineSans(s.root).join(" "));
   const api = useReviewStoreApi();
   const game = useReview((s) => s.game);
   const treeMatch = useReview((s) => s.treeMatch);
@@ -104,12 +106,14 @@ function LineRow({
   if (game === null || fen === null) return null;
 
   const { white, moveNumber } = fenTurn(fen);
+  const mainlineMoves = mainline === "" ? [] : mainline.split(" ");
   const shown = open ? line.san : line.san.slice(0, SHOWN_PLIES);
 
   function play(k: number) {
     // Checked again at click time: the tree may have changed since this row rendered.
     const state = api.getState();
-    if (state.game === null || lineClick(state.game, state.treeMatch, index, line, k) !== "play") {
+    const sans = mainlineSans(treeStore.getState().root);
+    if (state.game === null || lineClick(sans, state.treeMatch, index, line, k) !== "play") {
       return;
     }
     goToMove(pathOfPly(index));
@@ -131,7 +135,7 @@ function LineRow({
             const number = moveNumber + Math.floor((k + (white ? 0 : 1)) / 2);
             const prefix = k === 0 || whiteMove ? `${number}${whiteMove ? "." : "..."}` : "";
             const stale = index > treeMatch;
-            const blocked = lineClick(game, treeMatch, index, line, k) === "blocked";
+            const blocked = lineClick(mainlineMoves, treeMatch, index, line, k) === "blocked";
             return (
               <Group key={k} gap={0} wrap="nowrap" fz="sm">
                 {prefix && (

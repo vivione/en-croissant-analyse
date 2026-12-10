@@ -4,6 +4,7 @@ import type { Token } from "@/bindings";
 import { innerParsePGN } from "../chess";
 import {
     detectPerspective,
+    detectPerspectiveDetail,
     gameFromTree,
     isReviewableVariant,
     mainlineSans,
@@ -256,4 +257,40 @@ test("perspective of games played in the app", () => {
     expect(detectPerspective(headers({ white: "A", black: "B", white_elo: 2100 }), [])).toBe(
         "both",
     );
+});
+
+test("detectPerspectiveDetail tells a finding from the fallback", () => {
+    const sessions = [session({ player: "Me" })];
+    const site = "En Croissant";
+    expect(detectPerspectiveDetail(headers({ white: "me", black: "x" }), sessions)).toEqual({
+        perspective: "white",
+        recognised: true,
+    });
+    expect(detectPerspectiveDetail(headers({ white: "Me", black: "me" }), sessions)).toEqual({
+        perspective: "both",
+        recognised: true,
+    });
+    expect(
+        detectPerspectiveDetail(
+            headers({ site, event: "Engine Match", white: "Stockfish", black: "Komodo" }),
+            [],
+        ),
+    ).toEqual({ perspective: "both", recognised: true });
+    expect(
+        detectPerspectiveDetail(
+            headers({ site, event: "Player vs Engine", white: "P", black: "SF", black_elo: 2000 }),
+            [],
+        ),
+    ).toEqual({ perspective: "white", recognised: true });
+    // Nothing recognised: "both" by default.
+    expect(detectPerspectiveDetail(headers({ white: "x", black: "y" }), sessions)).toEqual({
+        perspective: "both",
+        recognised: false,
+    });
+    expect(
+        detectPerspectiveDetail(
+            headers({ site, event: "Player Match", white: "A", black: "B" }),
+            [],
+        ),
+    ).toEqual({ perspective: "both", recognised: false });
 });

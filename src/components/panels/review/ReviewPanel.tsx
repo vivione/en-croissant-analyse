@@ -38,7 +38,13 @@ import { infoFromHeaders, isReviewableVariant } from "@/utils/review/fromTree";
 import { coachOverview } from "./coachOverview";
 import { reviewedOtherPlayers, WRAP_ANYWHERE } from "./display";
 import { RAW } from "./fallbackText";
-import { useReview, useReviewEngine, useReviewTabId, useTreeGameKey } from "./hooks";
+import {
+  useReview,
+  useReviewEngine,
+  useReviewTabId,
+  useRunningElsewhere,
+  useTreeGameKey,
+} from "./hooks";
 import ReviewChart from "./ReviewChart";
 import ReviewKeyMoments from "./ReviewKeyMoments";
 import ReviewMoveCard from "./ReviewMoveCard";
@@ -130,6 +136,7 @@ function ReviewAlerts({ onReviewAgain }: { onReviewAgain?: () => void }) {
   const coach = useReview((s) => s.coach);
   const engine = useReviewEngine();
   const coachAvailable = useCoachStatus().unavailable === null;
+  const elsewhere = useRunningElsewhere();
   const overview = useMemo(() => coachOverview(moves, coach), [moves, coach]);
 
   const retry = () => {
@@ -140,7 +147,7 @@ function ReviewAlerts({ onReviewAgain }: { onReviewAgain?: () => void }) {
       size="compact-xs"
       variant="default"
       leftSection={<IconSettings size="0.8rem" />}
-      onClick={() => navigate({ to: "/settings" })}
+      onClick={() => navigate({ to: "/settings", search: { tab: "aiCoach" } })}
     >
       {t("Review.Coach.OpenSettings")}
     </Button>
@@ -213,19 +220,21 @@ function ReviewAlerts({ onReviewAgain }: { onReviewAgain?: () => void }) {
             )}
             <Group gap="xs">
               {settingsButton}
-              <Button
-                size="compact-xs"
-                variant="default"
-                disabled={running || !coachAvailable}
-                onClick={retry}
-              >
-                {t("Review.Coach.Retry")}
-              </Button>
+              {!elsewhere && (
+                <Button
+                  size="compact-xs"
+                  variant="default"
+                  disabled={running || !coachAvailable}
+                  onClick={retry}
+                >
+                  {t("Review.Coach.Retry")}
+                </Button>
+              )}
             </Group>
           </Stack>
         </Alert>
       )}
-      {!running && coachHalted === null && overview.anyError && (
+      {!running && !elsewhere && coachHalted === null && overview.anyError && (
         <Alert color="yellow" variant="light" p="xs">
           <Group gap="xs" justify="space-between" wrap="wrap">
             <Text size="sm" flex={1} miw={140}>
@@ -242,6 +251,7 @@ function ReviewAlerts({ onReviewAgain }: { onReviewAgain?: () => void }) {
         </Alert>
       )}
       {!running &&
+        !elsewhere &&
         coachAvailable &&
         coachHalted === null &&
         !overview.anyError &&
@@ -291,6 +301,13 @@ export default function ReviewPanel() {
   const incomplete = useReview((s) => s.moves.slice(1).some((m) => m === null));
   const game = useReview((s) => s.game);
   const engineFailed = useReview((s) => s.engineError !== null);
+  // Another tab is reviewing this game: one line here, and nothing that would start the same work.
+  const elsewhere = useRunningElsewhere();
+  const elsewhereLine = (
+    <Alert color="blue" variant="light" p="xs">
+      <Text size="sm">{t("Review.RunningElsewhere")}</Text>
+    </Alert>
+  );
   // Local on purpose: "New review" only swaps the view, nothing is discarded until Start. Tied to
   // the review it was opened on, so that the form closes by itself once a new run begins.
   const [newReviewOf, setNewReviewOf] = useState<ReviewGame | null>(null);
@@ -341,6 +358,8 @@ export default function ReviewPanel() {
           <Text size="sm" c="dimmed">
             {t("Review.Empty")}
           </Text>
+        ) : elsewhere ? (
+          elsewhereLine
         ) : (
           <ReviewStartForm />
         )}
@@ -361,7 +380,7 @@ export default function ReviewPanel() {
     content = (
       <Stack gap="sm">
         <Group justify="space-between" wrap="nowrap" gap="xs">
-          {running ? (
+          {running || elsewhere ? (
             <span />
           ) : newReview ? (
             <Button size="compact-sm" variant="default" onClick={() => setNewReview(false)}>
@@ -380,6 +399,7 @@ export default function ReviewPanel() {
           <ReviewActions />
         </Group>
         {running && <ReviewProgress />}
+        {!running && elsewhere && elsewhereLine}
         {otherPlayers && !newReview && (
           <Alert color="blue" variant="light" p="xs">
             <Group gap="xs" justify="space-between" wrap="wrap">
@@ -390,9 +410,11 @@ export default function ReviewPanel() {
                   black: game?.info.black || t("Fen.Black"),
                 })}
               </Text>
-              <Button size="compact-xs" variant="default" onClick={() => setNewReview(true)}>
-                {t("Review.Again")}
-              </Button>
+              {!elsewhere && (
+                <Button size="compact-xs" variant="default" onClick={() => setNewReview(true)}>
+                  {t("Review.Again")}
+                </Button>
+              )}
             </Group>
           </Alert>
         )}
@@ -403,16 +425,18 @@ export default function ReviewPanel() {
               <Text size="sm" flex={1} miw={140}>
                 {t("Review.Incomplete")}
               </Text>
-              <Button size="compact-xs" variant="default" onClick={() => setNewReview(true)}>
-                {t("Review.Again")}
-              </Button>
+              {!elsewhere && (
+                <Button size="compact-xs" variant="default" onClick={() => setNewReview(true)}>
+                  {t("Review.Again")}
+                </Button>
+              )}
             </Group>
           </Alert>
         )}
-        {!running && newReview ? (
+        {!running && !elsewhere && newReview ? (
           <ReviewStartForm />
         ) : (
-          <ReviewBody onReviewAgain={() => setNewReview(true)} />
+          <ReviewBody onReviewAgain={elsewhere ? undefined : () => setNewReview(true)} />
         )}
       </Stack>
     );

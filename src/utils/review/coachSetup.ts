@@ -16,6 +16,7 @@ import {
     aiCoachMaxParallelAtom,
     aiCoachOpenAiBaseUrlAtom,
     aiCoachOpenAiKeyAtom,
+    aiCoachOpenAiKeyOriginAtom,
     aiCoachOpenAiMaxTokensAtom,
     aiCoachOpenAiModelAtom,
     aiCoachProviderAtom,
@@ -83,6 +84,72 @@ export function isValidBaseUrl(value: string): boolean {
     }
 }
 
+/** OpenAI itself, which an empty base URL stands for. */
+const OPENAI_ORIGIN = "https://api.openai.com";
+
+/**
+ * Origin (scheme, host, port) a base URL sends requests to: what an OpenAI-compatible key is tied
+ * to. Null for an address that is not a valid base URL.
+ */
+export function keyOrigin(baseUrl: string): string | null {
+    const trimmed = baseUrl.trim();
+    if (trimmed === "") return OPENAI_ORIGIN;
+    if (!isValidBaseUrl(trimmed)) return null;
+    return new URL(trimmed).origin;
+}
+
+/**
+ * The OpenAI-compatible key, or "" when it was entered for another server than the base URL
+ * points to now: a key must not follow the address to a server it was not meant for (and maybe
+ * over plain http). A key with no recorded origin was stored before origins were recorded; it
+ * counts as entered for the current address (see `recordLegacyKeyOrigin`).
+ */
+export function openAiKeyToSend(key: string, savedOrigin: string, baseUrl: string): string {
+    const trimmedKey = text(key);
+    if (trimmedKey === "") return "";
+    const saved = text(savedOrigin);
+    if (saved === "") return trimmedKey;
+    return keyOrigin(text(baseUrl)) === saved ? trimmedKey : "";
+}
+
+/**
+ * Hosts to name when the stored key is held back (saved, current); null when it is sent. The
+ * whole origin when only the scheme or port differ, so that the two never read the same.
+ */
+export function heldBackKeyServers(
+    key: string,
+    savedOrigin: string,
+    baseUrl: string,
+): { saved: string; current: string } | null {
+    if (text(key) === "" || openAiKeyToSend(key, savedOrigin, baseUrl) !== "") return null;
+    const saved = text(savedOrigin);
+    const current = keyOrigin(text(baseUrl));
+    // An invalid address sends nothing at all; the base URL field says why.
+    if (current === null) return null;
+    const host = (origin: string) => {
+        try {
+            return new URL(origin).host;
+        } catch {
+            return origin;
+        }
+    };
+    return host(saved) === host(current)
+        ? { saved, current }
+        : { saved: host(saved), current: host(current) };
+}
+
+/**
+ * A key stored by a version that did not record origins: it is tied to the address it is used
+ * with now, the first time, so that an update changes nothing until the address does.
+ */
+export function recordLegacyKeyOrigin(): void {
+    const store = getDefaultStore();
+    if (text(store.get(aiCoachOpenAiKeyAtom)) === "") return;
+    if (text(store.get(aiCoachOpenAiKeyOriginAtom)) !== "") return;
+    const origin = keyOrigin(store.get(aiCoachOpenAiBaseUrlAtom));
+    if (origin !== null) store.set(aiCoachOpenAiKeyOriginAtom, origin);
+}
+
 /**
  * What the settings say. Cheap and synchronous: nothing is built. (Named `CoachAvailability`, not
  * `CoachStatus`: the core already exports a `CoachStatus` type — the status of one coach entry.)
@@ -109,6 +176,7 @@ interface CoachSettings {
     anthropicKey: string;
     anthropicModel: string;
     openAiKey: string;
+    openAiKeyOrigin: string;
     openAiBaseUrl: string;
     openAiModel: string;
     openAiMaxTokens: number;
@@ -148,7 +216,10 @@ function availabilityOf(s: CoachSettings): CoachAvailability {
         unavailable = "invalid-base-url";
     } else if (model === "") {
         unavailable = "missing-model";
-    } else if (text(s.openAiBaseUrl) === "" && text(s.openAiKey) === "") {
+    } else if (
+        text(s.openAiBaseUrl) === "" &&
+        openAiKeyToSend(s.openAiKey, s.openAiKeyOrigin, s.openAiBaseUrl) === ""
+    ) {
         // An empty base URL means api.openai.com, which needs a key.
         unavailable = "missing-key";
     }
@@ -170,6 +241,7 @@ function readSettings(): CoachSettings {
         anthropicKey: store.get(aiCoachAnthropicKeyAtom),
         anthropicModel: store.get(aiCoachAnthropicModelAtom),
         openAiKey: store.get(aiCoachOpenAiKeyAtom),
+        openAiKeyOrigin: store.get(aiCoachOpenAiKeyOriginAtom),
         openAiBaseUrl: store.get(aiCoachOpenAiBaseUrlAtom),
         openAiModel: store.get(aiCoachOpenAiModelAtom),
         openAiMaxTokens: store.get(aiCoachOpenAiMaxTokensAtom),
@@ -194,6 +266,7 @@ export function useCoachStatus(): CoachAvailability {
         anthropicKey: useAtomValue(aiCoachAnthropicKeyAtom),
         anthropicModel: useAtomValue(aiCoachAnthropicModelAtom),
         openAiKey: useAtomValue(aiCoachOpenAiKeyAtom),
+        openAiKeyOrigin: useAtomValue(aiCoachOpenAiKeyOriginAtom),
         openAiBaseUrl: useAtomValue(aiCoachOpenAiBaseUrlAtom),
         openAiModel: useAtomValue(aiCoachOpenAiModelAtom),
         openAiMaxTokens: useAtomValue(aiCoachOpenAiMaxTokensAtom),
@@ -241,7 +314,7 @@ function providerConfig(s: CoachSettings, status: CoachAvailability): LlmProvide
     }
     return {
         provider: "openai-compatible",
-        apiKey: text(s.openAiKey),
+        apiKey: openAiKeyToSend(s.openAiKey, s.openAiKeyOrigin, s.openAiBaseUrl),
         baseURL: text(s.openAiBaseUrl),
         model: status.model,
         maxOutputTokens: clampInt(
@@ -285,6 +358,7 @@ async function providerFor(config: LlmProviderConfig): Promise<LlmProvider> {
 
 /** Builds (or reuses) the provider for the current settings. `provider` is null exactly when `unavailable` is set. */
 export async function readCoachSetup(): Promise<CoachSetup> {
+    recordLegacyKeyOrigin();
     const settings = readSettings();
     const status = availabilityOf(settings);
     if (status.unavailable !== null) {
@@ -299,19 +373,24 @@ export async function readCoachSetup(): Promise<CoachSetup> {
 
 /** Model ids of the configured OpenAI-compatible server; rejects with LlmError. */
 export async function listCoachModels(): Promise<string[]> {
+    recordLegacyKeyOrigin();
     const settings = readSettings();
     const baseURL = text(settings.openAiBaseUrl);
     if (!isValidBaseUrl(baseURL)) throw unavailableError("invalid-base-url");
     await allowOrigin(baseURL);
     const { listOpenAICompatibleModels } = await import("@/review/coach/providers");
-    return listOpenAICompatibleModels({
-        apiKey: text(settings.openAiKey),
-        baseURL,
-        fetch: coachFetch,
-        dangerouslyAllowBrowser: true,
-        maxRetries: 0,
-        timeoutMs: 15_000,
-    });
+    try {
+        return await listOpenAICompatibleModels({
+            apiKey: openAiKeyToSend(settings.openAiKey, settings.openAiKeyOrigin, baseURL),
+            baseURL,
+            fetch: coachFetch,
+            dangerouslyAllowBrowser: true,
+            maxRetries: 0,
+            timeoutMs: 15_000,
+        });
+    } catch (error) {
+        throw explainHeldBackKey(error, settings);
+    }
 }
 
 function unavailableError(reason: CoachUnavailable): LlmError {
@@ -330,6 +409,34 @@ function unavailableError(reason: CoachUnavailable): LlmError {
     }
 }
 
+/**
+ * A server refused the request for want of a key while the stored key was deliberately not sent
+ * (it was entered for another server): "the key was rejected" would blame a key nobody tried.
+ */
+export class KeyHeldBackError extends LlmError {
+    readonly saved: string;
+    readonly current: string;
+
+    constructor(servers: { saved: string; current: string }, cause: LlmError) {
+        super("auth", cause.message, cause.status);
+        this.name = "KeyHeldBackError";
+        this.saved = servers.saved;
+        this.current = servers.current;
+    }
+}
+
+/** An authentication failure becomes a KeyHeldBackError when the stored key was held back. */
+function explainHeldBackKey(error: unknown, settings: CoachSettings): unknown {
+    if (!(error instanceof LlmError) || error.kind !== "auth") return error;
+    if (settings.provider !== "openai-compatible") return error;
+    const servers = heldBackKeyServers(
+        settings.openAiKey,
+        settings.openAiKeyOrigin,
+        settings.openAiBaseUrl,
+    );
+    return servers === null ? error : new KeyHeldBackError(servers, error);
+}
+
 /** `testProvider` on the configured provider; rejects with LlmError (also when the setup is unavailable). */
 export async function testCoachConnection(signal?: AbortSignal): Promise<ProviderTestResult> {
     const setup = await readCoachSetup();
@@ -337,5 +444,9 @@ export async function testCoachConnection(signal?: AbortSignal): Promise<Provide
         throw unavailableError(setup.unavailable ?? "disabled");
     }
     const { testProvider } = await import("@/review/coach/providers");
-    return testProvider(setup.provider, signal);
+    try {
+        return await testProvider(setup.provider, signal);
+    } catch (error) {
+        throw explainHeldBackKey(error, readSettings());
+    }
 }

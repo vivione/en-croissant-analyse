@@ -7,9 +7,15 @@ import { TreeStateContext } from "@/components/common/TreeStateContext";
 import { ReviewTabContext } from "@/components/panels/review/ReviewContext";
 import ReviewLoader from "@/components/panels/review/ReviewLoader";
 import { buildReviewGame } from "@/review/game";
-import { disposeReviewStore, getReviewStore, type ReviewMeta } from "@/state/store/review";
+import {
+  disposeReviewStore,
+  getReviewStore,
+  peekReviewStore,
+  type ReviewMeta,
+} from "@/state/store/review";
 import { createTreeStore } from "@/state/store/tree";
 import { innerParsePGN } from "../chess";
+import { disposeReview } from "../review/controller";
 import { pathOfPly, treeGameKey } from "../review/fromTree";
 import { defaultTree } from "../treeReducer";
 
@@ -100,4 +106,31 @@ test("lastPly is dropped when the main line no longer reaches it", () => {
   const s = review.getState();
   expect(s.treeMatch).toBe(2);
   expect(s.lastPly).toBeNull();
+});
+
+test("a render that arrives after the tab was closed does not create its store again", () => {
+  const tabId = "loader-closed";
+  getReviewStore(tabId);
+  disposeReview(tabId);
+  expect(peekReviewStore(tabId)).toBeUndefined();
+
+  const tokens: Token[] = SANS.map((value) => ({ type: "San", value }));
+  const tree = createTreeStore(undefined, {
+    ...defaultTree(),
+    root: innerParsePGN(tokens, INITIAL_FEN).root,
+  });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  act(() => {
+    root.render(
+      createElement(
+        ReviewTabContext.Provider,
+        { value: tabId },
+        createElement(TreeStateContext.Provider, { value: tree }, createElement(ReviewLoader)),
+      ),
+    );
+  });
+  act(() => tree.getState().goToMove(pathOfPly(3)));
+  expect(peekReviewStore(tabId)).toBeUndefined();
+  act(() => root.unmount());
 });

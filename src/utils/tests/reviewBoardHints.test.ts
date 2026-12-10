@@ -147,3 +147,45 @@ test("computeBoardHints: nothing off the review, no score without a line", () =>
     });
     expect(noDestination).toEqual({ shapes: [], score: null });
 });
+
+test("displaySquares: Chess960 castling with a king that stays put draws the rook's path", () => {
+    // From the sample Chess960 game: 3. O-O-O with the king already on c1, the rook b1 -> d1.
+    const c960 = buildReviewGame("nrkbbqrn/pppppppp/8/8/8/8/PPPPPPPP/NRKBBQRN w GBgb - 0 1", [
+        "e4",
+        "e5",
+        "Be2",
+        "Be7",
+        "O-O-O",
+    ]);
+    const castling = c960.plies[4];
+    expect(castling.uci).toBe("c1b1");
+    expect(displaySquares(castling.fenBefore, castling.uci)).toEqual({ from: "b1", to: "d1" });
+});
+
+test("computeBoardHints: no arrow when the best move only differs by the promotion piece", () => {
+    const promotion = buildReviewGame("8/6P1/8/8/8/8/k7/4K3 w - - 0 1", ["g8=N"]);
+    const played = promotion.plies[0];
+    const underpromotion: MoveReview = {
+        ...review("mistake", false),
+        ply: 1,
+        best: { san: "g8=Q", uci: "g7g8q" },
+    };
+    const hints = computeBoardHints({
+        ...base,
+        ply: played,
+        position: { ...position, index: 1, fen: played.fenAfter },
+        destination: "g8",
+        review: underpromotion,
+    });
+    expect(hints.shapes).toHaveLength(1);
+    expect(hints.shapes[0].customSvg?.html).toBe(gradeBadgeSvg("mistake"));
+    // A best move on other squares keeps its arrow.
+    const elsewhere = computeBoardHints({
+        ...base,
+        ply: played,
+        position: { ...position, index: 1, fen: played.fenAfter },
+        destination: "g8",
+        review: { ...underpromotion, best: { san: "Kd2", uci: "e1d2" } },
+    });
+    expect(elsewhere.shapes[1]).toEqual({ orig: "e1", dest: "d2", brush: "reviewBest" });
+});

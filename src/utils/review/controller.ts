@@ -18,6 +18,11 @@ import {
     getReviewStore,
     peekReviewStore,
     disposeReviewStore,
+    isGameRunningElsewhere,
+    isReviewTabClosed,
+    markReviewTabClosed,
+    reopenReviewTab,
+    setRunningGame,
     type ReviewMeta,
     type ReviewStore,
     type ReviewStoreState,
@@ -71,8 +76,12 @@ export function __setReviewControllerDeps(next: Partial<ControllerDeps> | null):
     deps = next === null ? DEFAULT_DEPS : { ...DEFAULT_DEPS, ...next };
 }
 
-/** Throttle of the saves made while comments arrive. */
-export const CHECKPOINT_INTERVAL_MS = 15_000;
+/**
+ * Throttle of the saves made while comments arrive. Short on purpose: nothing holds the window
+ * open to save when the app closes, so what a closing app can lose is what arrived since the last
+ * write.
+ */
+export const CHECKPOINT_INTERVAL_MS = 5_000;
 
 /** One run (a first review or a coach retry) of a session; `session` is set right after construction. */
 class Run {
@@ -103,11 +112,6 @@ interface TabState {
 
 const tabs = new Map<string, TabState>();
 const autoStart = new Set<string>();
-/**
- * Tabs closed with `disposeReview`. A loader effect or render of the closing tab can still call in
- * afterwards; without this it would rebuild a state and a store that nothing frees again.
- */
-const disposed = new Set<string>();
 
 /**
  * One counter for all tabs: a disposed tab forgets its state, and a fresh state must never hand
@@ -206,6 +210,48 @@ function requestCheckpoint(tabId: string, run: Run): void {
     );
 }
 
+/** Resolves once every save requested so far, and those they lead to, has been written. */
+async function drainQueue(): Promise<void> {
+    let current: Promise<unknown>;
+    do {
+        current = queue;
+        await current;
+    } while (current !== queue);
+}
+
+/**
+ * Saves every run in flight now, without the throttle, and resolves when the save queue has
+ * drained.
+ */
+export async function flushReviewCheckpoints(): Promise<void> {
+    for (const [tabId, tab] of tabs) {
+        const run = tab.run;
+        if (run === null || run.ended) continue;
+        if (run.timer !== null) {
+            clearTimeout(run.timer);
+            run.timer = null;
+        }
+        run.lastWrite = Date.now();
+        checkpoint(tabId, run);
+    }
+    await drainQueue();
+}
+
+/**
+ * Best-effort save when the page goes away (a reload, or a closing window where the webview still
+ * raises the event). The write is asynchronous and may not finish, and closing the window is never
+ * held back for it: what protects the comments is the short throttle above. Returns the
+ * unregister function.
+ */
+export function saveReviewsOnUnload(): () => void {
+    if (typeof window === "undefined") return () => undefined;
+    const onUnload = () => {
+        flushReviewCheckpoints().catch(() => undefined);
+    };
+    window.addEventListener("beforeunload", onUnload);
+    return () => window.removeEventListener("beforeunload", onUnload);
+}
+
 /** The run is over (finished, replaced or dropped): no more checkpoints from it. */
 function endRun(tab: TabState, run: Run): void {
     run.ended = true;
@@ -226,6 +272,8 @@ function abandonRun(tabId: string, tab: TabState, keepProgress: boolean): number
         endRun(tab, run);
         run.session.cancel();
     }
+    // The checkpoint above is queued: a tab that re-reads the file now reads it after the write.
+    setRunningGame(tabId, null);
     return generation;
 }
 
@@ -364,10 +412,11 @@ export async function startReview(args: StartReviewArgs): Promise<void> {
     if (limit === null) {
         throw new Error(`A review needs a depth, time or nodes limit, not "${goMode.t}"`);
     }
-    disposed.delete(tabId);
+    reopenReviewTab(tabId);
     const tab = tabState(tabId);
     const generation = abandonRun(tabId, tab, true);
 
+    setRunningGame(tabId, game.key);
     const store = getReviewStore(tabId);
     const status = deps.readCoachStatus();
     const available = status.unavailable === null;
@@ -402,6 +451,7 @@ export async function startReview(args: StartReviewArgs): Promise<void> {
             phase: "error",
             engineError: message,
         });
+        setRunningGame(tabId, null);
         return;
     }
     tab.run = run;
@@ -419,6 +469,7 @@ export async function startReview(args: StartReviewArgs): Promise<void> {
     endRun(tab, run);
     store.getState().finish(result);
     await saveFinal(tabId, store, generation, result);
+    if (isCurrent(tabId, generation)) setRunningGame(tabId, null);
 }
 
 export function cancelReview(tabId: string): void {
@@ -449,21 +500,50 @@ export function focusReviewPly(tabId: string, ply: number | null): void {
  * wrote it. A retry built from this store would then overwrite that tab's comments, so the file,
  * the latest state on disk, replaces the store first. A store that never reached the disk keeps
  * its own data. Two retries running at the same time on one game still end with the last writer.
+ * `stillWanted` is asked once the file has been read: the tab may have moved on meanwhile.
  */
-async function adoptNewerSave(store: ReviewStore): Promise<void> {
+async function adoptNewerSave(
+    store: ReviewStore,
+    stillWanted: () => boolean,
+    running: boolean,
+): Promise<void> {
     const { gameKey, meta } = store.getState();
     const known = meta?.savedAt ?? null;
     if (gameKey === null || known === null) return;
     const saved = await enqueue(() => deps.load(gameKey)).catch(() => null);
     const current = store.getState();
-    if (saved === null || saved.savedAt === known || current.gameKey !== gameKey) return;
+    // Compared with the store as it is after the read: a write of this tab's that was queued
+    // before the read (the run's final save) has set its savedAt by then, and its file is not newer.
+    if (saved === null || saved.savedAt === current.meta?.savedAt || current.gameKey !== gameKey) {
+        return;
+    }
+    if (!stillWanted()) return;
     const { lastPly, treeMatch } = current;
     current.adopt(saved.result, saved.meta);
-    // `adopt` is meant for a fresh load; this one happens inside a run, on the game already shown.
+    // `adopt` is meant for a fresh load; this one happens on the game already shown.
     const adopted = store.getState();
     adopted.setLastPly(lastPly);
     adopted.setTreeMatch(treeMatch);
-    adopted.setRunning(true);
+    if (running) adopted.setRunning(true);
+}
+
+/**
+ * Takes over a newer saved file of the game the tab shows, when no run is in flight in the tab:
+ * the tab may have loaded a checkpoint that another tab, still running, has written since. Called
+ * when the tab's loader mounts and when another tab's run on the game ends.
+ */
+export async function refreshReviewFromDisk(tabId: string): Promise<void> {
+    if (isReviewTabClosed(tabId) || isReviewRunning(tabId)) return;
+    const store = peekReviewStore(tabId);
+    if (store === undefined) return;
+    const tab = tabState(tabId);
+    if (tab.run !== null) return;
+    const generation = tab.generation;
+    await adoptNewerSave(
+        store,
+        () => isCurrent(tabId, generation) && !isReviewRunning(tabId),
+        false,
+    );
 }
 
 /**
@@ -481,22 +561,28 @@ export async function retryReviewCoach(args: {
     if (isReviewRunning(tabId)) return;
     const store = peekReviewStore(tabId);
     if (store === undefined || store.getState().game === null) return;
+    const gameKey = store.getState().gameKey;
+    // That tab pays for the same comments already; this one re-reads its file when it ends.
+    if (isGameRunningElsewhere(tabId, gameKey)) return;
     const tab = tabState(tabId);
     const generation = bumpGeneration(tab);
     store.getState().setRunning(true);
+    setRunningGame(tabId, gameKey);
 
     const setup = await coachSetup();
     if (!isCurrent(tabId, generation)) return;
     if (setup.provider === null || tab.cancelRequested) {
         store.getState().setRunning(false);
+        setRunningGame(tabId, null);
         return;
     }
-    await adoptNewerSave(store);
+    await adoptNewerSave(store, () => isCurrent(tabId, generation), true);
     if (!isCurrent(tabId, generation)) return;
     const state = store.getState();
     const { game, meta } = state;
     if (tab.cancelRequested || game === null || meta === null) {
         store.getState().setRunning(false);
+        setRunningGame(tabId, null);
         return;
     }
 
@@ -521,6 +607,7 @@ export async function retryReviewCoach(args: {
         );
     } catch {
         store.getState().setRunning(false);
+        setRunningGame(tabId, null);
         return;
     }
     tab.run = run;
@@ -541,6 +628,7 @@ export async function retryReviewCoach(args: {
     const result = failed ? sanitizeResult(snapshot) : snapshot;
     store.getState().finish(result);
     await saveFinal(tabId, store, generation, result);
+    if (isCurrent(tabId, generation)) setRunningGame(tabId, null);
 }
 
 /**
@@ -549,7 +637,7 @@ export async function retryReviewCoach(args: {
  * afterwards.
  */
 export function ensureReviewLoaded(tabId: string, gameKey: string): Promise<boolean> {
-    if (disposed.has(tabId)) return Promise.resolve(false);
+    if (isReviewTabClosed(tabId)) return Promise.resolve(false);
     const store = getReviewStore(tabId);
     if (store.getState().gameKey === gameKey) return Promise.resolve(true);
     if (isReviewRunning(tabId)) return Promise.resolve(false);
@@ -578,7 +666,7 @@ export function ensureReviewLoaded(tabId: string, gameKey: string): Promise<bool
 
 /** Forgets the review shown in the tab and deletes its saved file. */
 export async function discardReview(tabId: string): Promise<void> {
-    if (disposed.has(tabId)) return;
+    if (isReviewTabClosed(tabId)) return;
     const tab = tabState(tabId);
     abandonRun(tabId, tab, false);
     const store = peekReviewStore(tabId);
@@ -593,7 +681,7 @@ export function disposeReview(tabId: string): void {
     const tab = tabs.get(tabId);
     if (tab !== undefined) abandonRun(tabId, tab, true);
     tabs.delete(tabId);
-    disposed.add(tabId);
+    markReviewTabClosed(tabId);
     autoStart.delete(tabId);
     disposeReviewStore(tabId);
 }

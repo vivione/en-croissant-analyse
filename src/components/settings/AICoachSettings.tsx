@@ -7,6 +7,7 @@ import {
   NumberInput,
   PasswordInput,
   Select,
+  Stack,
   Text,
   TextInput,
   Tooltip,
@@ -26,6 +27,7 @@ import {
   aiCoachMaxParallelAtom,
   aiCoachOpenAiBaseUrlAtom,
   aiCoachOpenAiKeyAtom,
+  aiCoachOpenAiKeyOriginAtom,
   aiCoachOpenAiMaxTokensAtom,
   aiCoachOpenAiModelAtom,
   aiCoachProviderAtom,
@@ -35,15 +37,26 @@ import {
   COACH_MAX_TOKENS_RANGE,
   COACH_PARALLEL_RANGE,
   type CoachUnavailable,
+  heldBackKeyServers,
   isValidBaseUrl,
+  KeyHeldBackError,
+  keyOrigin,
   listCoachModels,
+  recordLegacyKeyOrigin,
   testCoachConnection,
   useCoachStatus,
 } from "@/utils/review/coachSetup";
 
 const INPUT_WIDTH = 260;
 
-function errorMessage(error: unknown): string {
+function errorMessage(error: unknown, t: TFunction): string {
+  if (error instanceof KeyHeldBackError) {
+    return t("Settings.AICoach.ApiKey.OtherServer", {
+      interpolation: { escapeValue: false },
+      saved: error.saved,
+      current: error.current,
+    });
+  }
   return error instanceof Error ? error.message : String(error);
 }
 
@@ -101,16 +114,38 @@ function ApiKeyField({
   atom: PrimitiveAtom<string>;
   provider: AiCoachProvider;
 }) {
+  const { t } = useTranslation();
   const [value, setValue] = useAtom(atom);
-  return (
+  const baseUrl = useAtomValue(aiCoachOpenAiBaseUrlAtom);
+  const [savedOrigin, setSavedOrigin] = useAtom(aiCoachOpenAiKeyOriginAtom);
+  const heldBack =
+    provider === "openai-compatible" ? heldBackKeyServers(value, savedOrigin, baseUrl) : null;
+  const field = (
     <PasswordInput
       w={INPUT_WIDTH}
       autoComplete="off"
       spellCheck={false}
       placeholder={provider === "anthropic" ? "sk-ant-…" : "sk-…"}
       value={value}
-      onChange={(event) => setValue(event.currentTarget.value)}
+      onChange={(event) => {
+        setValue(event.currentTarget.value);
+        // A key typed now belongs to the server the base URL points to now.
+        if (provider === "openai-compatible") setSavedOrigin(keyOrigin(baseUrl) ?? "");
+      }}
     />
+  );
+  if (heldBack === null) return field;
+  return (
+    <Stack gap={4} w={INPUT_WIDTH}>
+      {field}
+      <Text size="xs" c="orange" style={{ overflowWrap: "anywhere" }}>
+        {t("Settings.AICoach.ApiKey.OtherServer", {
+          interpolation: { escapeValue: false },
+          saved: heldBack.saved,
+          current: heldBack.current,
+        })}
+      </Text>
+    </Stack>
   );
 }
 
@@ -126,7 +161,11 @@ export function AICoachBaseUrlInput() {
       spellCheck={false}
       placeholder="https://api.openai.com/v1"
       value={baseUrl}
-      onChange={(event) => setBaseUrl(event.currentTarget.value)}
+      onChange={(event) => {
+        // A key stored before origins were recorded belongs to the address it was used with.
+        recordLegacyKeyOrigin();
+        setBaseUrl(event.currentTarget.value);
+      }}
       error={isValidBaseUrl(baseUrl) ? undefined : t("Settings.AICoach.BaseUrl.Invalid")}
     />
   );
@@ -172,7 +211,7 @@ function OpenAiModelInput() {
     } catch (error) {
       notifications.show({
         title: t("Settings.AICoach.Model.Refresh"),
-        message: errorMessage(error),
+        message: errorMessage(error, t),
         color: "red",
         icon: <IconX />,
       });
@@ -335,7 +374,7 @@ export function AICoachTestButton() {
       if (current.signal.aborted) return;
       notifications.show({
         title: t("Settings.AICoach.Test.Failed"),
-        message: errorMessage(error),
+        message: errorMessage(error, t),
         color: "red",
         icon: <IconX />,
       });

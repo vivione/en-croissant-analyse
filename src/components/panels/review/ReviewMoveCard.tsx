@@ -32,6 +32,7 @@ import {
   useReview,
   useReviewEngine,
   useReviewTabId,
+  useRunningElsewhere,
 } from "./hooks";
 import { ReviewLineList } from "./ReviewLines";
 
@@ -121,13 +122,14 @@ function MoveDetails({ ply }: { ply: number }) {
           </Group>
           {numbers !== null && numbers.win !== "" && (
             <Text size="xs" c="dimmed">
-              {played.color === "white" ? t("Review.WinChance.White") : t("Review.WinChance.Black")}
-              : {numbers.win}
+              {played.color === "white"
+                ? t("Review.WinChance.White", { ...RAW, value: numbers.win })
+                : t("Review.WinChance.Black", { ...RAW, value: numbers.win })}
             </Text>
           )}
           {numbers !== null && numbers.eval !== "" && (
             <Text size="xs" c="dimmed">
-              {t("Review.Eval")}: {numbers.eval}
+              {t("Review.Eval", { ...RAW, value: numbers.eval })}
             </Text>
           )}
           {grade === "book" && review?.opening && (
@@ -195,6 +197,7 @@ function CoachBlock({
   const running = useReview((s) => s.running);
   const engine = useReviewEngine();
   const coachAvailable = useCoachStatus().unavailable === null;
+  const elsewhere = useRunningElsewhere();
   const [probesOpen, setProbesOpen] = useState(false);
 
   const retry = () => {
@@ -224,14 +227,16 @@ function CoachBlock({
             <Text size="sm" style={WRAP_ANYWHERE}>
               {entry.error?.message ?? ""}
             </Text>
-            <Button
-              size="compact-xs"
-              variant="default"
-              disabled={running || !coachAvailable}
-              onClick={retry}
-            >
-              {t("Review.Coach.Retry")}
-            </Button>
+            {!elsewhere && (
+              <Button
+                size="compact-xs"
+                variant="default"
+                disabled={running || !coachAvailable}
+                onClick={retry}
+              >
+                {t("Review.Coach.Retry")}
+              </Button>
+            )}
           </Stack>
         </Alert>
       );
@@ -303,7 +308,7 @@ function CoachBlock({
       <Text size="sm" style={WRAP_ANYWHERE}>
         {fallback}
       </Text>
-      {askable && !running && coachAvailable && (
+      {askable && !running && !elsewhere && coachAvailable && (
         <Button size="compact-xs" variant="light" onClick={retry}>
           {t("Review.Coach.Ask")}
         </Button>

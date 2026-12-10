@@ -27,7 +27,7 @@ import {
   IconSparkles,
   IconVolume,
 } from "@tabler/icons-react";
-import { useLoaderData } from "@tanstack/react-router";
+import { useLoaderData, useSearch } from "@tanstack/react-router";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useAtom } from "jotai";
 import { RESET } from "jotai/utils";
@@ -196,6 +196,7 @@ export default function Page() {
     },
     version,
   } = useLoaderData({ from: "/settings" });
+  const { tab: initialTab } = useSearch({ from: "/settings" });
   let [filesDirectory, setFilesDirectory] = useAtom(storedDocumentDirAtom);
   filesDirectory = filesDirectory || documentDir;
   let [databasesDirectory, setDatabasesDirectory] = useAtom(storedDatabasesDirAtom);
@@ -979,7 +980,7 @@ export default function Page() {
         </ScrollArea>
       ) : (
         <Tabs
-          defaultValue="board"
+          defaultValue={initialTab ?? "board"}
           orientation="vertical"
           flex={1}
           style={{ overflow: "hidden" }}

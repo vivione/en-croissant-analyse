@@ -37,7 +37,7 @@ The coach is configured under **Settings → AI Coach**:
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------- |
 | Enable AI coach                | Turns the explanations on or off.                                                                           |
 | Provider                       | **Anthropic (Claude)** or **OpenAI-compatible** (OpenAI itself, or a local server).                         |
-| API key                        | Key of the selected provider. Local servers usually do not need one.                                        |
+| API key                        | Key of the selected provider. Local servers usually do not need one. See below for the base URL.            |
 | Base URL                       | OpenAI-compatible only: the server's address, empty for OpenAI.                                             |
 | Model                          | The model that writes the explanations. The OpenAI-compatible provider can load the list the server offers. |
 | Maximum answer length (tokens) | OpenAI-compatible only (256 to 32000, default 4096): upper limit for each answer.                           |
@@ -45,6 +45,16 @@ The coach is configured under **Settings → AI Coach**:
 | Parallel requests              | How many moves are explained at the same time (1 to 8, default 3).                                          |
 | Let the coach use the engine   | On important moves, the coach may ask the engine to check a few extra ideas.                                |
 | Test connection                | Sends one small request with the current settings and reports what the server accepted.                     |
+
+The OpenAI-compatible key belongs to the server it was entered for (its scheme, host and port; an
+empty base URL means `https://api.openai.com`). When the base URL is changed to another server,
+the stored key is no longer sent: not when the coach writes comments, not for the model list, not
+for **Test connection**. The settings page then says so under the key field and names both
+servers; type the key of the new server, or leave the field empty if it needs none. If that
+server refuses **Test connection** or the model list for want of a key, the message says the same
+instead of reporting a wrong key. Typing in the
+key field ties the key to the base URL set at that moment. A key saved by an earlier version of
+the app is tied to the base URL in use the first time it is used or the base URL is edited.
 
 ### Starting a review
 
@@ -56,15 +66,23 @@ reviewed yet:
   larger limit gives steadier grades and takes longer.
 - **I played**: White, Black, Both sides, or Auto. Auto recognises your accounts (Lichess,
   Chess.com, the player names in the accounts page) and games you played against the engine in
-  the app; the line under the buttons says what it found. The coach says "you" for that side.
+  the app; the line under the buttons says what it found, or that it recognised no account and
+  reviews both sides. The coach says "you" for that side.
 - The line about the AI coach says which provider and model will write the comments, or why the
-  coach is off, with a button to the settings. A review can start either way: comments can be
+  coach is off, with a button that opens the AI Coach settings. A review can start either way: comments can be
   added later without running the engine again.
 
 The form remembers your choices. The review keeps running when you switch to another panel or
 another tab; it stops when you press **Stop**, close the tab, or start another review in the same
 tab. Live engines of the tab are switched off when a review starts, so that they do not slow it
 down.
+
+When the same game is open in two tabs and one of them is reviewing it, the other tab says "This
+game is being reviewed in another tab." and offers neither the start form nor the buttons that ask
+the coach (**Explain the moves**, **Ask the coach**, **Retry**, **Write the summary**), so the
+same comments are not paid for twice. When that review ends, the other tab shows it, read from
+the saved file, without a click. A tab that shows a review saved while it was still running picks
+up the newer file each time you come back to it.
 
 After a game played in the app (**Play** tab), the **Review** button next to **Analyze** turns
 the tab into an analysis tab, opens the Review panel and starts the review straight away.
@@ -84,8 +102,8 @@ the tab into an analysis tab, opens the Review panel and starts the review strai
 - The selected move: its grade, the mover's winning chances and the evaluation (always from
   White's side: + favours White) before and after it — one value each when the move lost
   nothing measurable — the coach's comment (or a short sentence written from the engine data when there is no
-  comment), the engine's best lines in the position before the move ("What you could have
-  played", with the coach's idea for the alternatives it discussed), and the engine's line after
+  comment), the engine's best lines in the position before the move ("The engine's best moves",
+  with the coach's idea for the alternatives it discussed), and the engine's line after
   the move that was played. A warning sign next to a comment means the coach named a move that
   could not be checked against the engine; its tooltip lists them. On important moves the coach
   may have asked the engine to check some ideas itself: they are listed under "Engine checks made
@@ -95,6 +113,7 @@ the tab into an analysis tab, opens the Review panel and starts the review strai
   moves that have no comment yet (the review ran without the coach, or was stopped during the
   coach phase) with an **Explain the moves** button. Retrying uses the coach settings of the
   moment, so you can fix the key or change the model and retry without running the engine again.
+  The settings buttons open the AI Coach settings.
 
 If you edit the main line of the game after a review, the panel says that the review is for a
 different sequence of moves and offers to review the game again; the old review stays visible
@@ -110,7 +129,9 @@ players, whose names the coach's comments may use, with a button to review the g
 ### Marks on the board and in the notation
 
 While a reviewed move is shown, the board draws its grade as a badge on the square the piece went
-to, and a green arrow for the engine's best move when the move played was not the best. In the
+to, and a green arrow for the engine's best move when the move played was not the best (no arrow
+when the best move only promotes to another piece on the same squares: the move card names it; in
+Chess960, a castling move in which the king stays where it is is drawn as the rook's path). In the
 move list, brilliant, great, inaccurate, mistaken, missed and blundered moves get a small coloured
 dot (hover it for the grade). The eye button at the top of the Review panel turns the badge, the
 arrow and the dots on and off. The evaluation bar always shows the review's evaluation when the
@@ -121,8 +142,9 @@ position has none of its own. None of this is written into the game.
 Clicking a move of one of the engine's lines plays the line up to that move from its position,
 the same way clicking an engine line does in the Analysis tab: **it adds a variation to the game**
 (and marks the game as modified, so autosave writes it to the file). Moves that would continue
-the line past the last move of the game are shown greyed out and cannot be clicked, because they
-would lengthen the game itself instead of adding a variation. Use the **Back to the game** button
+the line past the last move of the game as it stands now (also when you shortened it after the
+review) are shown greyed out and cannot be clicked, because they would lengthen the game itself
+instead of adding a variation. Use the **Back to the game** button
 to return to the move you were looking at.
 
 ### Where reviews are stored
@@ -130,11 +152,12 @@ to return to the move you were looking at.
 Reviews are saved as JSON files in the app's data folder, under `reviews/`, one file per game
 (the file name is derived from the starting position and the moves of the main line, so the same
 game opened from a file, a database or a link finds the same review). A review is saved as soon
-as the engine has been through the whole game, and again while the comments arrive. Closing the
-tab or the app during the coach phase therefore keeps every grade and the comments written so
-far; the missing comments can be added later with **Explain the moves**. The trash button at the
-top of the panel deletes the review of the game, file included. API keys and the requests sent to
-the AI provider are never saved in these files.
+as the engine has been through the whole game, and again while the comments arrive (at most once
+every 5 seconds). Closing the tab during the coach phase saves at once. Closing the app keeps
+every grade and the comments saved so far: the last few seconds of comments may be missing, and
+like any missing comment they can be added later with **Explain the moves**. The trash button at
+the top of the panel (**Delete this review**) deletes the review of the game, file included. API
+keys and the requests sent to the AI provider are never saved in these files.
 
 ## Architecture
 
