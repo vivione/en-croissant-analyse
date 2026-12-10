@@ -40,13 +40,24 @@ export interface CoachStops {
     fatal: Record<string, CoachFailure>;
 }
 
-export interface CoachStageContext {
-    config: CompareConfig;
-    games: AnalysedGame[];
+/** What one game run reads of a config (the comparison's, or the dataset's writer). */
+export type GameRunConfig = Pick<
+    CompareConfig,
+    "out" | "depth" | "perspective" | "requestsInFlight"
+>;
+
+/** What one game run needs, whoever schedules it. */
+export interface GameRunContext {
+    config: GameRunConfig;
     meter: CostMeter;
     running: Running;
-    apiKey: string;
     stops: CoachStops;
+}
+
+export interface CoachStageContext extends GameRunContext {
+    config: CompareConfig;
+    games: AnalysedGame[];
+    apiKey: string;
 }
 
 /**
@@ -54,7 +65,7 @@ export interface CoachStageContext {
  * session then never asks for the game summary, whatever the summary entry holds.
  */
 export function coachOptions(
-    config: CompareConfig,
+    config: GameRunConfig,
     language: string,
     withSummary = true,
 ): ReviewOptions {
@@ -146,18 +157,21 @@ function chosenText(chosen: readonly number[]): string {
     return `${chosen.length} chosen move${chosen.length === 1 ? "" : "s"}`;
 }
 
-/** Runs the coach rounds of one game run; "stop" when the model must not start another. */
-async function runGame(
-    ctx: CoachStageContext,
+/**
+ * Runs the coach rounds of one game run; "stop" when the model must not start another. `chosen`
+ * is the game's ply list, or null to comment the whole game and ask for its summary.
+ */
+export async function runGame(
+    ctx: GameRunContext,
     model: ModelConfig,
     provider: LlmProvider,
     language: string,
     analysed: AnalysedGame,
+    chosen: number[] | null,
 ): Promise<"continue" | "stop"> {
     const { config, meter, running } = ctx;
     const name = `${model.label} ${language} ${analysed.name}`;
     const target = paths.run(config.out, model.label, language, analysed.name);
-    const chosen = chosenPlies(config, analysed.name);
     const file = readRunFile(target, analysed.engine);
     if (file.state === "stale") {
         console.log(
@@ -240,16 +254,28 @@ async function runGame(
     return "continue";
 }
 
-/** Every game run of one model, one after the other, with one provider instance. */
-async function runModel(ctx: CoachStageContext, model: ModelConfig): Promise<void> {
-    const { config, meter } = ctx;
+export interface ModelProviderOptions {
+    config: Pick<CompareConfig, "out" | "baseURL" | "maxOutputTokens" | "temperature">;
+    model: ModelConfig;
+    apiKey: string;
+    meter: CostMeter;
+    /** The game run the next request belongs to. */
+    context: () => RequestContext;
+}
+
+/**
+ * The model's provider: every chat request gets the model's `extraBody`, one line in its
+ * `requests.jsonl` and its cost on the meter. One provider serves one game run at a time, since
+ * the request context is read from the caller.
+ */
+export function createModelProvider(options: ModelProviderOptions): LlmProvider {
+    const { config, model, apiKey, meter } = options;
     const requestsPath = paths.requests(config.out, model.label);
     mkdirSync(dirname(requestsPath), { recursive: true });
-    let context: RequestContext = { game: "", language: "" };
-    const provider = createLlmProvider(
+    return createLlmProvider(
         {
             provider: "openai-compatible",
-            apiKey: ctx.apiKey,
+            apiKey,
             baseURL: config.baseURL,
             model: model.model,
             maxOutputTokens: config.maxOutputTokens,
@@ -259,8 +285,8 @@ async function runModel(ctx: CoachStageContext, model: ModelConfig): Promise<voi
             fetch: instrumentedFetch({
                 extraBody: model.extraBody,
                 prices: { inputPrice: model.inputPrice, outputPrice: model.outputPrice },
-                context: () => context,
-                secrets: [ctx.apiKey],
+                context: options.context,
+                secrets: [apiKey],
                 onRecord: (record) => {
                     appendFileSync(requestsPath, `${JSON.stringify(record)}\n`);
                     meter.add(record.cost);
@@ -268,11 +294,27 @@ async function runModel(ctx: CoachStageContext, model: ModelConfig): Promise<voi
             }),
         },
     );
+}
+
+/** Every game run of one model, one after the other, with one provider instance. */
+async function runModel(ctx: CoachStageContext, model: ModelConfig): Promise<void> {
+    const { config } = ctx;
+    let context: RequestContext = { game: "", language: "" };
+    const provider = createModelProvider({
+        config,
+        model,
+        apiKey: ctx.apiKey,
+        meter: ctx.meter,
+        context: () => context,
+    });
     for (const language of config.languages) {
         for (const analysed of ctx.games) {
             if (ctx.running.stopping) return;
             context = { game: analysed.name, language };
-            if ((await runGame(ctx, model, provider, language, analysed)) === "stop") return;
+            const chosen = chosenPlies(config, analysed.name);
+            if ((await runGame(ctx, model, provider, language, analysed, chosen)) === "stop") {
+                return;
+            }
         }
     }
 }

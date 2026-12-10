@@ -582,6 +582,9 @@ learns to assert what it cannot see. So pick the shape that matches your student
 
 Drop every record whose `unverified` list is not empty: the teacher named a move nothing backs.
 
+To build a training set from many games, with chosen moves and comments checked by other models,
+see [Building a training set](#building-a-training-set).
+
 A student without tool calling works in the app: the engine tool is optional, and the adapter
 stops offering it when the server rejects tools.
 
@@ -781,6 +784,221 @@ which model for each move. With `blind` off the cards carry the model labels.
   a model.
 - Engine probes are off, so the models are compared as writers working from the dossier alone. A
   model that is good at using the engine tool gets no credit for it here.
+
+### Building a training set
+
+`scripts/harness/dataset.harness.ts` turns many games into a checked training set for the
+fine-tuning described in [Using the dataset to fine-tune your own model](#using-the-dataset-to-fine-tune-your-own-model).
+One model, the writer, comments chosen moves of every game. Other models, the checkers, read each
+comment next to the request it answers and list the claims they find wrong. A comment is kept only
+when every checker finds nothing wrong. It is built on the comparison: the same engine files, the
+same coach code, the same telemetry and the same budget meter.
+
+```
+DATASET_CONFIG=my-dataset.json pnpm run review:dataset
+```
+
+Without `DATASET_CONFIG`, or without a Stockfish binary, it is skipped with a message.
+`scripts/harness/dataset.example.json` is a starting point; relative paths in the file are read
+from the file's own folder. The writer and the checkers are reached through one OpenAI-compatible
+endpoint (`baseURL`), with the key rule of the comparison (`apiKeyEnv`, else the placeholder
+`proxy-injected`). The key is never printed or written.
+
+| Field              | Default  | Meaning                                                                                                                                     |
+| ------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `baseURL`          | required | OpenAI-compatible endpoint for the writer and the checkers                                                                                  |
+| `apiKeyEnv`        | none     | As in the comparison                                                                                                                        |
+| `games`            | required | PGN files and folders, as in the comparison                                                                                                 |
+| `out`              | required | Folder for everything the tool writes                                                                                                       |
+| `depth`            | `16`     | Depth of the engine pass                                                                                                                    |
+| `threads`          | `1`      | Engine threads per Stockfish process                                                                                                        |
+| `hash`             | `128`    | Engine hash in MB per Stockfish process                                                                                                     |
+| `perspective`      | `both`   | `white`, `black` or `both`, as in the app                                                                                                   |
+| `engineProcesses`  | `1`      | Stockfish processes at the same time                                                                                                        |
+| `languages`        | required | Language name to weight, e.g. `{ "English": 3, "French": 1 }`. Weights are above 0. Names follow the comparison's rule                      |
+| `movesPerGame`     | `8`      | Moves commented per game                                                                                                                    |
+| `seed`             | `"1"`    | A string. Changing it changes the moves, the languages and the held-out games                                                               |
+| `heldOutShare`     | `0.05`   | Share of the games of each language kept out of `train.jsonl`, from 0 up to (not including) 1                                               |
+| `gameRunsInFlight` | `2`      | Game runs of the writer at the same time                                                                                                    |
+| `requestsInFlight` | `4`      | Writer requests at the same time inside one game run                                                                                        |
+| `maxOutputTokens`  | `1500`   | Cap on the writer's answers, in tokens                                                                                                      |
+| `temperature`      | `null`   | Writer sampling temperature; `null` sends none                                                                                              |
+| `budget`           | `null`   | Spending cap in dollars for the writer and the checkers together                                                                            |
+| `writer`           | required | `label`, `model`, and optionally `extraBody`, `inputPrice`, `outputPrice`, as a model of the comparison                                     |
+| `checkers`         | `[]`     | A list of models like the writer, each with an optional `maxOutputTokens` (default `4000`). Labels are unique among the writer and checkers |
+| `checksInFlight`   | `4`      | Comments being checked at the same time                                                                                                     |
+
+The config is checked before anything starts, as in the comparison: an unknown field, a bad
+label, a reserved `extraBody` field or a bad weight stops the run with one message.
+
+#### The five stages
+
+1. **Engine.** One engine pass per game, stored in `<out>/engine/<game>.json` and reused like the
+   comparison's. With `engineProcesses` above 1 the games are dealt to that many Stockfish
+   processes, which work at the same time.
+2. **Choice.** The moves and the language of every game are chosen and written to
+   `<out>/selection.json` (see below). This is a pure function of the config and the engine
+   files, so it comes out the same on every run.
+3. **Writer.** The writer comments the chosen moves of each game in the game's language, with
+   the comparison's coach code: engine probes off, no game summary, up to three rounds for what
+   failed. `gameRunsInFlight` game runs go at the same time.
+4. **Check.** Each written comment goes through the checkers in the order of the list. A later
+   checker sees only the comments the earlier ones passed, so put the cheaper checker first.
+   Comments that name a move nothing backs (the app's own check) are rejected at once and never
+   sent to a checker. The stage prints a line each time another 100 comments are through their
+   checks (each checker that it reached gave a verdict, or one flagged it), with the comments
+   done, those flagged in this run by each checker and the money spent so far. A comment left
+   without a verdict (budget reached, checker stopped, interrupt, check failed) is not done: the
+   last line says how many were not checked in this run.
+5. **Assembly.** The output files are built from what is on disk. This also runs after a budget
+   stop or an error, and when nothing new was asked.
+
+Each stage prints one line with its counts and the money spent so far; the paths of the output
+files come last.
+
+#### How the moves are chosen
+
+Only moves that get a comment in the app are chosen: graded, and not forced. The moves are sorted
+into groups by grade: key moves (blunder, mistake, miss), slips (inaccuracy), special moves
+(brilliant, great), book moves, and routine moves (best, excellent, good). The places of a game
+are handed out by going through this list again and again: key, routine, slip, key, book,
+routine, key, special. With 8 places that is 3 key moves, 2 routine, 1 slip, 1 book and 1
+special. When a group has fewer moves than places, its spare places go to the groups that still
+have moves, tried in the order key, slip, routine, special, book: the first group takes all it
+can, then the next. A game with fewer commentable moves than `movesPerGame` gets them all.
+
+Two game files with the same moves (common when PGN collections are merged) would give the same
+comments twice, and one copy could land in the training games and the other in the held-out
+ones. Only the first by file name is used; the others are left out, with a warning on the
+console, and `selection.json` and the manifest list them.
+
+Inside a group the moves are picked at random from a generator seeded with `seed`, the game and
+the group, so a run started again picks the same moves. Book moves skip the first move of each
+side when the game has another book move, since those repeat from game to game. Routine moves
+are spread over the game: they are cut into as many stretches as there are places, and one move
+is taken from each, so the opening, the middlegame and the endgame all appear.
+
+Why this way:
+
+- Hard cases are over-represented on purpose. Most moves of a game are routine, but the comments
+  that matter most, and that a small model gets wrong most often, are on mistakes and blunders.
+- Every grade appears, and so do both kinds of request: key moves, slips and special moves get
+  the deep request, book and routine moves the brief one (see [Two tiers](#two-tiers)).
+- Each game is written in one language. The languages are handed out to the games by the weights,
+  as closely as whole numbers allow, so the same position is not paid for twice.
+- The held-out games are chosen per language, from a shuffle seeded with `seed`. The split is by
+  game, never by move: moves of one game share the position and the players' style, so a
+  held-out move from a game the student trained on would make the held-out set look easier than
+  new games are.
+
+A set usually needs both kinds of reader. In the app a review speaks to the player ("you") when
+it recognises which side they played, and to a neutral reader otherwise; the request says which.
+The tool takes one `perspective` per run. To mix them, split the games over several runs, each
+with its own `perspective` and its own `out` folder, and join their `train.jsonl` files and
+their `heldout.jsonl` files.
+
+#### What the checkers do, and their limits
+
+A checker receives a fixed set of instructions (the rubric, `checkerRubric` in
+`scripts/harness/dataset/checker.ts`, the one place to change it) and one message holding the
+request the writer received and the writer's comment. It answers with a JSON list of wrong
+claims, each with a quote and the reason. An empty list passes the comment. The answer format is
+asked for as a JSON schema; a server that refuses that format gets the same request without it
+for the rest of the run.
+
+A failed check (a network error, a server error, an answer cut at the length cap, an answer that
+is not the JSON asked for, no answer within the time limit) is tried three times in all, 2 and
+then 8 seconds apart. The time limit grows with the checker's `maxOutputTokens`, as the writer's
+does (about 3 minutes for 4000 tokens). If all three
+fail the comment is "not checked": it is in neither output file and is checked again next run.
+An error that a retry cannot fix (a refused key, no credit, an unknown model, a malformed request)
+stops that checker for the run, and the manifest says why.
+
+A checker is a model too. It misses some wrong comments and flags some correct ones. Before you
+trust a set, take a sample of kept and rejected comments, have people judge them, and see how
+often the checker agrees. Two different checkers catch more than one, since they make different
+mistakes. The same model may also be listed twice, under two labels: its answers vary from one
+request to the next, so two passes catch more wrong comments than one. A second checker costs
+less than the first, because it only reads what the first one passed.
+
+#### What is written where
+
+| Path                                           | What                                                                                                                                |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `<out>/engine/<game>.json`                     | The engine analysis of one game, as in the comparison                                                                               |
+| `<out>/selection.json`                         | The seed, `movesPerGame`, for each game its language, its chosen plies and whether it is held out, and the games left out as copies |
+| `<out>/runs/<writer>/<language>/<game>.json`   | The writer's game run, as in the comparison                                                                                         |
+| `<out>/runs/<writer>/<language>/dataset.jsonl` | The writer's requests and answers, in the shape of [The dataset](#the-dataset)                                                      |
+| `<out>/runs/<writer>/requests.jsonl`           | One line per writer request, as in the comparison                                                                                   |
+| `<out>/checks/<checker>/verdicts.jsonl`        | One line per finished check: id, game, ply, language, the hash of the trained text, the wrong claims and the time                   |
+| `<out>/checks/<checker>/requests.jsonl`        | One line per checker request, in the same shape as the writer's                                                                     |
+| `<out>/train.jsonl`, `<out>/heldout.jsonl`     | The kept comments of the training games and of the held-out games                                                                   |
+| `<out>/rejected.jsonl`                         | The comments written but not kept, with the reason                                                                                  |
+| `<out>/manifest.json`, `<out>/summary.md`      | The figures of the set, in JSON and in plain text                                                                                   |
+
+A line of `train.jsonl` or `heldout.jsonl`:
+
+```json
+{
+  "id": "<gameKey>:<ply>",
+  "game": "<game file name>",
+  "ply": 23,
+  "language": "English",
+  "tier": "brief | deep",
+  "classification": "mistake",
+  "dossierVersion": 2,
+  "writer": "<the model id the server reported>",
+  "messages": [
+    { "role": "system", "content": "<system prompt>" },
+    { "role": "user", "content": "<the dossier>" },
+    { "role": "assistant", "content": "<the comment as the app keeps it, as JSON>" }
+  ]
+}
+```
+
+The system and user messages are those of the writer's record, unchanged. The assistant message
+is not the writer's raw answer but the comment as the app keeps it: the text cleaned and cut to
+the app's limits, the alternatives its check removed left out, written as one JSON object with
+the keys `headline`, `explanation`, `alternatives` (each a `move` and an `idea`) and `concepts`,
+in that order, with each `<` written as `\u003c` (the app cuts reasoning tags such as `<think>`
+from an answer before it reads the JSON, so a comment that holds such a tag as text would not
+read back otherwise). This is exactly what the checkers read, so nothing is trained on that no checker
+saw, and the student learns to answer in the form the app shows. The lines are sorted by game
+and ply, so the same files come out of the same results. A line of `rejected.jsonl` has the same
+fields plus `reason`: `"unverified"` (the comment names a move nothing backs) or `"flagged"`,
+with `checker` (the label) and `wrongClaims` for a flagged one.
+
+The manifest gives the config without the key, the dossier version the code writes now, the games in
+all and per language and those left out as copies, the chosen moves, the comments written, failed
+and missing, how many of the written and of the kept comments the app tidied (the writer's raw
+answer, read as JSON, is not the trained text, or is not plain JSON; whitespace the app collapsed
+inside a text, such as a paragraph break, counts too), those rejected as unverified,
+per checker the comments checked, passed, flagged and not checked, the comments kept in each file,
+the kept and the written comments by language, tier, grade and dossier version, the cost of the
+writer and of each checker and in all, the budget and whether it stopped the run, and the writer or
+checkers stopped by an error, with the reason. It names games by their file name and holds no PGN
+headers.
+
+#### The budget and resuming
+
+`budget` caps the cost of the writer and the checkers together: the sum of `cost` over every
+`requests.jsonl` under `<out>/runs/` and `<out>/checks/`, earlier runs included. Once it is
+reached no new game run and no new check starts, the files are assembled from what exists, and
+the outputs say that the budget stopped the run. Game runs and checks already going finish, so
+the final cost can go a little past the cap; a check that needs a retry once the cap is reached
+does not send it and stays "not checked". As in the comparison, requests without a known cost
+count as 0.
+
+Run the same command again to go on. Engine files are reused, finished game runs are skipped, and
+only the missing comments are asked for. A stored verdict is reused when it was given on the same
+comment: each verdict holds a hash of the trained text it judged, so a comment that comes out
+different when written again is checked again, and one that comes out the same keeps its verdict.
+A run with nothing left to do asks for nothing and only assembles the files again. Raise
+`budget` after a budget stop and run again. Changing `seed` or `movesPerGame` changes the choice;
+comments already written for moves no longer chosen stay in the writer's files but are not used.
+Finished game runs are reused even when the dossier code has changed since; the manifest counts
+the comments by dossier version, and the summary and the console say when some are older than
+what the code writes now. Delete those games' run files to have them written again.
 
 ## Privacy
 

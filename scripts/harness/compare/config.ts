@@ -19,12 +19,12 @@ export const RESERVED_BODY_FIELDS = [
     "n",
 ] as const;
 
-const LABEL_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
+export const LABEL_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
 
 /** A language names a folder under `out`: letters, spaces, parentheses and hyphens only. */
-const LANGUAGE_PATTERN = /^\p{L}[\p{L}\p{M} ()-]*$/u;
+export const LANGUAGE_PATTERN = /^\p{L}[\p{L}\p{M} ()-]*$/u;
 
-const modelSchema = z
+export const modelSchema = z
     .object({
         label: z
             .string()
@@ -171,7 +171,7 @@ export class ConfigError extends Error {
     }
 }
 
-function issueText(issue: z.ZodIssue): string {
+export function issueText(issue: z.ZodIssue): string {
     const field = issue.path.join(".");
     return field === "" ? issue.message : `${field}: ${issue.message}`;
 }

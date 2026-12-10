@@ -35,7 +35,7 @@ export function hashSeed(text: string): number {
 }
 
 /** mulberry32: a small deterministic generator, so that the same sheet is built every time. */
-function generator(seed: number): () => number {
+export function generator(seed: number): () => number {
     let state = seed >>> 0;
     return () => {
         state = (state + 0x6d2b79f5) >>> 0;

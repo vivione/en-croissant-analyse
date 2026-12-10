@@ -1,0 +1,40 @@
+{
+  "baseURL": "https://example.test/v1",
+  "apiKeyEnv": "OPENAI_API_KEY",
+  "games": ["games/"],
+  "out": "out/dataset-1",
+  "depth": 16,
+  "threads": 1,
+  "hash": 128,
+  "perspective": "both",
+  "engineProcesses": 2,
+  "languages": { "English": 3, "French": 1 },
+  "movesPerGame": 8,
+  "seed": "1",
+  "heldOutShare": 0.05,
+  "gameRunsInFlight": 2,
+  "requestsInFlight": 4,
+  "maxOutputTokens": 1500,
+  "temperature": null,
+  "budget": 20,
+  "writer": {
+    "label": "writer",
+    "model": "vendor/large-open-model",
+    "extraBody": { "provider": { "only": ["x/fp8"] }, "reasoning": { "enabled": false } }
+  },
+  "checkers": [
+    {
+      "label": "checker-a",
+      "model": "vendor/cheaper-model",
+      "extraBody": { "reasoning": { "enabled": false } },
+      "inputPrice": 0.2,
+      "outputPrice": 0.4
+    },
+    {
+      "label": "checker-b",
+      "model": "vendor/other-model",
+      "maxOutputTokens": 4000
+    }
+  ],
+  "checksInFlight": 4
+}

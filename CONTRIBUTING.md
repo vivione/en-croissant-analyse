@@ -53,6 +53,10 @@ The following steps will get you setup to contribute changes to this repo:
 
 - Compares several language models as game review coaches on the same games and the same engine analysis, and writes a summary and a reading sheet (see "Comparing models" in [docs/game-review.md](./docs/game-review.md))
 
+`DATASET_CONFIG=my-dataset.json pnpm run review:dataset`
+
+- Builds a checked training set from many games: a writer model comments chosen moves, checker models flag wrong claims, and the kept comments go to `train.jsonl` and `heldout.jsonl` (see "Building a training set" in [docs/game-review.md](./docs/game-review.md))
+
 `pnpm format`
 
 - Formats the project according to the project guidelines

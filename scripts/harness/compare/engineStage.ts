@@ -15,7 +15,13 @@ export interface AnalysedGame {
     engine: ReviewResult;
 }
 
-function engineOptions(config: CompareConfig): ReviewOptions {
+/** What the engine stage reads of a config (the comparison's, or the dataset's). */
+export type EngineStageConfig = Pick<
+    CompareConfig,
+    "games" | "out" | "depth" | "threads" | "hash" | "perspective"
+>;
+
+function engineOptions(config: EngineStageConfig): ReviewOptions {
     const base = defaultReviewOptions();
     return {
         ...base,
@@ -30,7 +36,7 @@ function engineOptions(config: CompareConfig): ReviewOptions {
  * `<out>/engine/` and reused on the next run. The engine is closed before this returns.
  */
 export async function runEngineStage(
-    config: CompareConfig,
+    config: EngineStageConfig,
     stockfish: string,
     book: BookLookup,
     running: Running,
@@ -38,6 +44,8 @@ export async function runEngineStage(
     const analysed: AnalysedGame[] = [];
     try {
         for (const file of config.games) {
+            // Stopped (an interrupt, or another engine lane failed): no new engine is opened.
+            if (running.stopping) break;
             const game = readGame(file.path);
             const target = paths.engine(config.out, file.name);
             const stored = readEngineFile(target, game.key, config.depth);
