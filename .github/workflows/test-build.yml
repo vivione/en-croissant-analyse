@@ -1,0 +1,89 @@
+name: Test build
+# Installers of any commit for testing. Push a tag that starts with "test-" to run it: the
+# installers are attached to a draft pre-release, which only people with write access can see.
+# Unlike the Release workflow it needs no signing key, so the builds carry no updater signature
+# and are not meant for distribution.
+on:
+  push:
+    tags:
+      - "test-*"
+
+jobs:
+  build:
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: "macos-latest" # for Arm based macs (M1 and above).
+            args: "--target aarch64-apple-darwin --bundles app,dmg"
+            aix_target: "osx_arm64"
+          - platform: "macos-latest" # for Intel based macs.
+            args: "--target x86_64-apple-darwin --bundles app,dmg"
+            aix_target: "osx_amd64"
+          - platform: "ubuntu-24.04"
+            args: ""
+            aix_target: "linux_amd64"
+          - platform: "windows-latest"
+            args: "--bundles nsis"
+            aix_target: "windows_amd64"
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies (ubuntu only)
+        if: matrix.platform == 'ubuntu-24.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-0=2.44.0-2 \
+            libwebkit2gtk-4.1-dev=2.44.0-2 \
+            libjavascriptcoregtk-4.1-0=2.44.0-2 \
+            libjavascriptcoregtk-4.1-dev=2.44.0-2 \
+            gir1.2-javascriptcoregtk-4.1=2.44.0-2 \
+            gir1.2-webkit2-4.1=2.44.0-2 \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Rust setup
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          # Only install macos targets on macos runners
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Sync node version and setup cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+
+      - name: Install app dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the app
+        uses: tauri-apps/tauri-action@v0
+
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AIX_EXTENSION_TARGET: ${{ matrix.aix_target }}
+          AIX_EXTENSION_FORCE_DOWNLOAD: "1"
+          CI: false
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "Test build v__VERSION__ (${{ github.ref_name }})"
+          releaseBody: "Unofficial test build of commit ${{ github.sha }}. It is not signed for the app's updater and is not meant for distribution."
+          releaseDraft: true
+          prerelease: true
+          # No signing key here: the updater artifacts, which need one, are left out.
+          args: ${{ matrix.args }} --config src-tauri/tauri.test-build.conf.json
