@@ -106,6 +106,8 @@ export interface SheetGame {
     /** File name of the game; only in the key file, since file names often hold player names. */
     name: string;
     engine: ReviewResult;
+    /** The game's ply list from the config: exactly these plies are shown, and no summary. */
+    chosen?: readonly number[] | null;
 }
 
 export interface SheetInput {
@@ -220,39 +222,51 @@ function summaryCard(
     return `<div class="card"><h4>${title}</h4>\n<p>${escapeHtml(entry.summary.text)}</p>\n${items ? `<ul>${items}</ul>` : ""}\n${marks(entry.unverified, null)}</div>`;
 }
 
+/**
+ * What one game shows, in order: its plies, then "summary" for the game summary. A game with a
+ * ply list shows exactly those plies in game order and no summary, since none was asked for.
+ */
+function sheetSlots(game: SheetGame, movesPerGame: number): (number | "summary")[] {
+    if (game.chosen !== undefined && game.chosen !== null) {
+        return [...game.chosen].sort((a, b) => a - b);
+    }
+    return [...selectPlies(game.engine, movesPerGame), "summary"];
+}
+
 function slotOrder(input: SheetInput, gameKey: string, ply: number | "summary"): string[] {
     return input.blind ? blindOrder(input.labels, gameKey, ply) : [...input.labels];
 }
 
-function gameSection(input: SheetInput, language: string, index: number, game: SheetGame): string {
+function plyBlock(
+    input: SheetInput,
+    language: string,
+    game: SheetGame,
+    ply: number,
+): string | null {
     const { engine } = game;
-    const out = [gameHeader(index, engine)];
-    for (const ply of selectPlies(engine, input.movesPerGame)) {
-        const move = engine.game.plies[ply - 1];
-        const review = engine.moves[ply];
-        if (move === undefined || review === null) continue;
-        const head = [
-            `<b>${escapeHtml(numbered(move.moveNumber, move.color, move.san))}</b>`,
-            escapeHtml(review.classification ?? "not graded"),
-            escapeHtml(`win chance ${percent(review.winBefore)} → ${percent(review.winAfter)}`),
-        ];
-        if (review.best && !review.playedIsBest) {
-            head.push(
-                escapeHtml(
-                    `engine's best ${numbered(move.moveNumber, move.color, review.best.san)}`,
-                ),
-            );
-        }
-        const cards = slotOrder(input, engine.game.key, ply).map((label, slot) => {
-            const run = input.run(label, language, game.name);
-            const title = cardTitle(label, letter(slot), input.blind);
-            return moveCard(title, run?.coach[ply] ?? null, run !== null, input.blind);
-        });
-        out.push(
-            `<div class="ply" data-ply="${ply}">\n<p class="move">${head.join(" · ")}</p>\n<div class="cards">\n${cards.join("\n")}\n</div>\n</div>`,
+    const move = engine.game.plies[ply - 1];
+    const review = engine.moves[ply];
+    if (move === undefined || review === null || review === undefined) return null;
+    const head = [
+        `<b>${escapeHtml(numbered(move.moveNumber, move.color, move.san))}</b>`,
+        escapeHtml(review.classification ?? "not graded"),
+        escapeHtml(`win chance ${percent(review.winBefore)} → ${percent(review.winAfter)}`),
+    ];
+    if (review.best && !review.playedIsBest) {
+        head.push(
+            escapeHtml(`engine's best ${numbered(move.moveNumber, move.color, review.best.san)}`),
         );
     }
-    const cards = slotOrder(input, engine.game.key, "summary").map((label, slot) => {
+    const cards = slotOrder(input, engine.game.key, ply).map((label, slot) => {
+        const run = input.run(label, language, game.name);
+        const title = cardTitle(label, letter(slot), input.blind);
+        return moveCard(title, run?.coach[ply] ?? null, run !== null, input.blind);
+    });
+    return `<div class="ply" data-ply="${ply}">\n<p class="move">${head.join(" · ")}</p>\n<div class="cards">\n${cards.join("\n")}\n</div>\n</div>`;
+}
+
+function summaryBlock(input: SheetInput, language: string, game: SheetGame): string {
+    const cards = slotOrder(input, game.engine.game.key, "summary").map((label, slot) => {
         const run = input.run(label, language, game.name);
         return summaryCard(
             cardTitle(label, letter(slot), input.blind),
@@ -261,21 +275,27 @@ function gameSection(input: SheetInput, language: string, index: number, game: S
             input.blind,
         );
     });
-    out.push(
-        `<div class="ply" data-ply="summary">\n<p class="move"><b>Game summary</b></p>\n<div class="cards">\n${cards.join("\n")}\n</div>\n</div>`,
-    );
+    return `<div class="ply" data-ply="summary">\n<p class="move"><b>Game summary</b></p>\n<div class="cards">\n${cards.join("\n")}\n</div>\n</div>`;
+}
+
+function gameSection(input: SheetInput, language: string, index: number, game: SheetGame): string {
+    const out = [gameHeader(index, game.engine)];
+    for (const slot of sheetSlots(game, input.movesPerGame)) {
+        const block =
+            slot === "summary"
+                ? summaryBlock(input, language, game)
+                : plyBlock(input, language, game, slot);
+        if (block !== null) out.push(block);
+    }
     return `<article class="game">\n${out.join("\n")}\n</article>`;
 }
 
 function sheetKey(input: SheetInput): SheetKey {
     const key: SheetKey = {};
-    for (const { name, engine } of input.games) {
+    for (const game of input.games) {
+        const { name, engine } = game;
         const plies: Record<string, Record<string, string>> = {};
-        const slots: (number | "summary")[] = [
-            ...selectPlies(engine, input.movesPerGame),
-            "summary",
-        ];
-        for (const ply of slots) {
+        for (const ply of sheetSlots(game, input.movesPerGame)) {
             const letters: Record<string, string> = {};
             blindOrder(input.labels, engine.game.key, ply).forEach((label, slot) => {
                 letters[letter(slot)] = label;

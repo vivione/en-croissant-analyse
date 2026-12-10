@@ -187,3 +187,89 @@ test("the Markdown says whether the budget stopped the run and flags thinking to
     expect(free).toContain("no spending cap");
     expect(free).toContain("The cap did not stop the run");
 });
+
+test("with a ply list, the planned comments are the listed plies and no summary is planned", () => {
+    // Ply 7 is done but not on the list; the summary left by an older full run is not counted.
+    const chosenRun = withCoach(
+        engine,
+        [doneEntry(2, "two"), failedEntry(5, "rate_limit"), doneEntry(7, "seven")],
+        doneSummary("old"),
+    );
+    const listed = aggregateRow({
+        label: "c",
+        model: "c",
+        language: "English",
+        runs: [
+            { game: "g1", engine, run: chosenRun, chosen: [2, 5, 8] },
+            { game: "g2", engine, run: null, chosen: [3] },
+            { game: "g3", engine, run: null },
+        ],
+        requests: [],
+        capabilities: null,
+    });
+    expect(listed.runsPlanned).toBe(3);
+    expect(listed.runsFinished).toBe(0);
+    // 3 + 1 listed plies, then the 7 commented plies of the unlisted g3.
+    expect(listed.commentsPlanned).toBe(3 + 1 + 7);
+    expect(listed.commentsDone).toBe(1);
+    expect(listed.commentsFailed).toEqual({ rate_limit: 1 });
+    expect(listed.commentsMissing).toBe(1 + 1 + 7);
+    expect(listed.summariesPlanned).toBe(1);
+    expect(listed.summariesDone).toBe(0);
+    // Ply 7 and the old summary are kept off the list; the unlisted g3 never counts there.
+    expect(listed.keptOffList).toBe(2);
+
+    const finished = withCoach(engine, [doneEntry(2, "two"), doneEntry(5, "five")], null);
+    const done = aggregateRow({
+        label: "c",
+        model: "c",
+        language: "English",
+        runs: [{ game: "g1", engine, run: finished, chosen: [2, 5] }],
+        requests: [],
+        capabilities: null,
+    });
+    expect(done.runsFinished).toBe(1);
+    expect(done.commentsPlanned).toBe(2);
+    expect(done.commentsDone).toBe(2);
+    expect(done.commentsMissing).toBe(0);
+    expect(done.summariesPlanned).toBe(0);
+    expect(done.keptOffList).toBe(0);
+});
+
+test("the Markdown says when only chosen moves were commented, and only then", () => {
+    const doc = {
+        budget: null,
+        spent: 0,
+        stoppedForBudget: false,
+        stoppedModels: {},
+        rows: [row],
+        totals: modelTotals([row], new Map([["model-a", requests]])),
+    };
+    expect(summaryMarkdown(doc)).not.toContain("chosen moves");
+    const listedDoc = { ...doc, chosenPlies: { games: 2, of: 3 } };
+    const text = summaryMarkdown(listedDoc);
+    expect(text).toContain("Only chosen moves were commented in 2 of 3 games");
+    expect(text).toContain("no game summary is planned or counted");
+    expect(text).not.toContain("earlier runs with another ply list");
+    expect(text).not.toContain("Comments and summaries kept outside");
+});
+
+test("the Markdown says when listed games keep paid work from an earlier run without the list", () => {
+    const kept = { ...row, keptOffList: 3 };
+    const text = summaryMarkdown({
+        budget: null,
+        spent: 0,
+        stoppedForBudget: false,
+        stoppedModels: {},
+        rows: [kept],
+        totals: modelTotals([kept], new Map([["model-a", requests]])),
+        chosenPlies: { games: 1, of: 2 },
+    });
+    expect(text).toContain(
+        "keep comments or summaries outside the chosen moves (3 in all), from earlier runs with another ply list or none",
+    );
+    expect(text).toContain("what they cost is still in it");
+    expect(text).toContain(
+        "- Comments and summaries kept outside the chosen moves, from earlier runs with another ply list or none: 3.",
+    );
+});

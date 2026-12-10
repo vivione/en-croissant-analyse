@@ -180,3 +180,48 @@ test("the bundled example config is valid", () => {
     ]);
     expect(config.models.map((model) => model.label)).toEqual(["model-a", "model-b"]);
 });
+
+test("plies: each list is non-empty, of unique whole numbers from 1", () => {
+    expect(errorOf({ ...valid(), plies: [] })).toMatch(/plies: Expected object, received array/);
+    expect(errorOf({ ...valid(), plies: "a" })).toMatch(/plies: Expected object/);
+    expect(errorOf({ ...valid(), plies: { a: [] } })).toMatch(
+        /plies\.a: Array must contain at least 1/,
+    );
+    expect(errorOf({ ...valid(), plies: { a: [3, 5, 3] } })).toMatch(
+        /plies\.a\.2: 3 is listed twice/,
+    );
+    expect(errorOf({ ...valid(), plies: { a: [0] } })).toMatch(
+        /plies\.a\.0: .*greater than or equal to 1/,
+    );
+    expect(errorOf({ ...valid(), plies: { a: [-2] } })).toMatch(/plies\.a\.0/);
+    expect(errorOf({ ...valid(), plies: { a: [1.5] } })).toMatch(/plies\.a\.0: Expected integer/);
+    expect(errorOf({ ...valid(), plies: { a: ["4"] } })).toMatch(/plies\.a\.0: Expected number/);
+    expect(errorOf({ ...valid(), plies: JSON.parse('{"__proto__": [1], "a": [2]}') })).toMatch(
+        /plies: "__proto__" cannot be used as a game name/,
+    );
+    expect(parseConfig({ ...valid(), plies: { a: [9, 2] } }).plies).toEqual({ a: [9, 2] });
+    expect(parseConfig(valid()).plies).toBe(undefined);
+});
+
+test("plies: every key names a game of the config; the lists come out sorted", () => {
+    dir = mkdtempSync(join(tmpdir(), "compare-config-"));
+    mkdirSync(join(dir, "games"));
+    writeFileSync(join(dir, "games", "a.pgn"), "1. d4 *");
+    writeFileSync(join(dir, "games", "b.pgn"), "1. e4 *");
+    const write = (plies: unknown) =>
+        writeFileSync(join(dir as string, "c.json"), JSON.stringify({ ...valid(), plies }));
+    write({ a: [9, 2, 5] });
+    const config = loadConfig(join(dir, "c.json"));
+    expect(config.plies).toEqual({ a: [2, 5, 9] });
+    write({ a: [1], "b.pgn": [2], zz: [3] });
+    expect(() => loadConfig(join(dir as string, "c.json"))).toThrow(
+        /plies: "b\.pgn", "zz" are not names of games/,
+    );
+    write({ c: [1] });
+    expect(() => loadConfig(join(dir as string, "c.json"))).toThrow(
+        /plies: "c" is not the name of a game/,
+    );
+    // Without the field nothing is chosen.
+    writeFileSync(join(dir, "c.json"), JSON.stringify(valid()));
+    expect(loadConfig(join(dir, "c.json")).plies).toEqual({});
+});

@@ -15,11 +15,25 @@ export function expectsSummary(result: ReviewResult): boolean {
     return result.game.plies.length >= 2;
 }
 
-/** Every comment and the summary are "done". */
-export function isComplete(result: ReviewResult): boolean {
+/**
+ * Every comment and the summary are "done". With `chosen` (the game's ply list from the config),
+ * only those comments: no summary is asked for such a game.
+ */
+export function isComplete(result: ReviewResult, chosen: readonly number[] | null = null): boolean {
+    if (chosen !== null) return chosen.every((p) => result.coach[p]?.status === "done");
     const comments = commentPlies(result).every((p) => result.coach[p]?.status === "done");
     const summary = !expectsSummary(result) || result.summary?.status === "done";
     return comments && summary;
+}
+
+/** Why a chosen ply gets no comment in this engine result, or null when it gets one. */
+export function chosenPlyProblem(engine: ReviewResult, ply: number): string | null {
+    const last = engine.game.plies.length;
+    if (ply > last) return `it is beyond the last move (the game has ${last} plies)`;
+    const grade = engine.moves[ply]?.classification;
+    if (grade === "forced") return "it is a forced move, which gets no comment";
+    if (grade === null || grade === undefined) return "it is not graded, so it gets no comment";
+    return null;
 }
 
 /**

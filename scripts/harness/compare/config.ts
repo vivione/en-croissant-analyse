@@ -50,6 +50,24 @@ const modelSchema = z
     })
     .strict();
 
+/** Ply numbers chosen in one game: 1 is White's first move, 2 Black's reply, and so on. */
+const pliesSchema = z
+    .array(z.number().int().min(1))
+    .nonempty()
+    .superRefine((plies, ctx) => {
+        const seen = new Set<number>();
+        plies.forEach((ply, index) => {
+            if (seen.has(ply)) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    path: [index],
+                    message: `${ply} is listed twice`,
+                });
+            }
+            seen.add(ply);
+        });
+    });
+
 const configSchema = z
     .object({
         baseURL: z.string().url(),
@@ -83,6 +101,21 @@ const configSchema = z
             .strict()
             .default({}),
         models: z.array(modelSchema).nonempty(),
+        /** Game name -> the only plies commented in that game. Unlisted games are commented in full. */
+        plies: z
+            .unknown()
+            .superRefine((raw, ctx) => {
+                // z.record builds a plain object, where a "__proto__" key sets the prototype
+                // instead of becoming a key, so it would vanish before the game names are checked.
+                if (typeof raw === "object" && raw !== null && Object.hasOwn(raw, "__proto__")) {
+                    ctx.addIssue({
+                        code: z.ZodIssueCode.custom,
+                        message: '"__proto__" cannot be used as a game name here',
+                    });
+                }
+            })
+            .pipe(z.record(pliesSchema))
+            .optional(),
     })
     .strict()
     .superRefine((config, ctx) => {
@@ -119,11 +152,16 @@ export interface GameFile {
     path: string;
 }
 
-export interface CompareConfig extends Omit<ParsedConfig, "games" | "out" | "models"> {
+export interface CompareConfig extends Omit<ParsedConfig, "games" | "out" | "models" | "plies"> {
     models: ModelConfig[];
     games: GameFile[];
     /** Absolute. */
     out: string;
+    /**
+     * Game name -> the only plies to comment in that game, sorted. A game that is not a key is
+     * commented in full; with no `plies` field in the file this is empty.
+     */
+    plies: Record<string, number[]>;
 }
 
 export class ConfigError extends Error {
@@ -181,6 +219,33 @@ export function expandGames(entries: string[], base: string): GameFile[] {
     return games;
 }
 
+/** The game's ply list from the config, or null when the game is commented in full. */
+export function chosenPlies(config: CompareConfig, game: string): number[] | null {
+    // Own keys only: a game named like an Object method ("constructor") has no list by accident.
+    return Object.hasOwn(config.plies, game) ? config.plies[game] : null;
+}
+
+/** Checks that every key of `plies` names one of the games, and sorts each list by ply. */
+export function resolvePlies(
+    plies: Record<string, number[]> | undefined,
+    games: GameFile[],
+    source = "the config",
+): Record<string, number[]> {
+    if (plies === undefined) return {};
+    const names = new Set(games.map((game) => game.name));
+    const unknown = Object.keys(plies).filter((name) => !names.has(name));
+    if (unknown.length > 0) {
+        const list = unknown.map((name) => `"${name}"`).join(", ");
+        throw new ConfigError(
+            `Invalid comparison config (${source}): plies: ${list} ${unknown.length === 1 ? "is not the name of a game" : "are not names of games"} in games (a game's name is its PGN file name without the extension)`,
+        );
+    }
+    const sorted: Record<string, number[]> = {};
+    for (const [name, list] of Object.entries(plies))
+        sorted[name] = [...list].sort((a, b) => a - b);
+    return sorted;
+}
+
 /** Reads, validates and resolves a config file. Relative paths are against its folder. */
 export function loadConfig(path: string): CompareConfig {
     const file = resolve(path);
@@ -193,10 +258,12 @@ export function loadConfig(path: string): CompareConfig {
     }
     const parsed = parseConfig(raw, file);
     const base = dirname(file);
+    const games = expandGames(parsed.games, base);
     return {
         ...parsed,
         models: parsed.models,
-        games: expandGames(parsed.games, base),
+        games,
         out: resolve(base, parsed.out),
+        plies: resolvePlies(parsed.plies, games, file),
     };
 }

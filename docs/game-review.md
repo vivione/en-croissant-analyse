@@ -572,6 +572,7 @@ vendors this way.
 | `budget`           | `null`    | Spending cap in dollars; `null` for none. See below                                                                                                                                           |
 | `sheet`            | see right | `movesPerGame` (default `12`): how many moves of each game the reading sheet shows; `blind` (default `true`): hide which model wrote which comment                                            |
 | `models`           | required  | The models, at least one. Each has a `label` (lowercase letters, digits, `.`, `_`, `-`; used in file names; unique), a `model` id, and optionally `extraBody`, `inputPrice` and `outputPrice` |
+| `plies`            | none      | Comment only chosen moves of some games: game name to a list of ply numbers. See [Commenting only chosen moves](#commenting-only-chosen-moves)                                                |
 
 `extraBody` is an object whose fields are added to the top level of every chat request for that
 model. It cannot hold `model`, `messages`, `response_format`, `tools`, `tool_choice`, `max_tokens`
@@ -605,6 +606,45 @@ first field it rejects.
    unknown, the request is rejected as malformed) stops that model: its remaining game runs are
    not started, and `summary.md` says why.
 3. The outputs are written at the end, also when the budget stopped the run.
+
+#### Commenting only chosen moves
+
+By default every move of every game that gets a comment in the app is commented. The `plies`
+field limits some games to chosen moves:
+
+```json
+"plies": { "opera-game": [19, 24, 31], "legal-mate": [9] }
+```
+
+A key is a game name: the PGN file name without its extension, as in the output file names. A
+ply is one move of one side, and a ply number counts them from the start of the game: 1 is
+White's first move, 2 is Black's reply, 3 is White's second move, and so on. These are the
+numbers the result files use. Each list holds at least one number, each number once, all whole
+numbers from 1. A game that is not listed is commented in full.
+
+For a listed game, only the listed moves are requested, and no game summary is requested: a
+summary written from a handful of comments says little, and it would cost a request. The result
+file of such a game run has `"summary": null`, its dataset file gets records only for the moves
+that were requested, and the reading sheet shows exactly the listed moves, in game order, with no
+summary block. In `summary.md` the comments planned for such a game are the listed moves, no
+summary is planned for it, and a line says in how many games only chosen moves were commented.
+A game run is finished when every listed move has its comment.
+
+Every listed ply must be a move that gets a comment: it must be in the game, and it must not be a
+forced move (the only legal move), since forced moves get no comment. The comparison checks this
+after the engine stage, before any request to any model, and stops with a message that names the
+game, the ply and the reason.
+
+When you change a list and run again, what the result files already hold is kept and only the
+listed moves still without a comment are requested. A comment on a move you removed from the list
+stays in the result file but is no longer counted or shown. A result file from an earlier run
+without a list keeps its summary, which is not counted or shown either. The requests that paid for
+that kept work stay in `requests.jsonl`, and the cost in `summary.md` counts every request made
+for a game, so they are still in the cost. When result files keep such work, `summary.md` says
+how many comments and summaries outside the chosen moves they hold.
+
+Two uses: comparing expensive models on a small sample of moves of each game, and building a
+dataset from a few moves of many games.
 
 #### What is written where
 

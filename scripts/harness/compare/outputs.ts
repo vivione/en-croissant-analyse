@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import type { ReviewResult } from "@/review/types";
 import { writeFileAtomic } from "../common";
 import type { CoachStops } from "./coachStage";
-import type { CompareConfig } from "./config";
+import { type CompareConfig, chosenPlies } from "./config";
 import type { AnalysedGame } from "./engineStage";
 import { paths, readCapabilities, readRequests, readRunFile, runLabels } from "./layout";
 import { aggregateRow, modelTotals, type Row, type SummaryDoc, summaryMarkdown } from "./metrics";
@@ -62,6 +62,7 @@ export function writeOutputs(
                         game: game.name,
                         engine: game.engine,
                         run: runOf(model.label, language, game),
+                        chosen: chosenPlies(config, game.name),
                     })),
                     requests: requests.filter((request) => request.language === language),
                     capabilities,
@@ -77,12 +78,19 @@ export function writeOutputs(
         rows,
         totals: modelTotals(rows, requestsByLabel),
     };
+    const chosenGames = games.filter((game) => chosenPlies(config, game.name) !== null).length;
+    // Left out of summary.json when no game has a ply list, so that such a run writes what it did.
+    if (chosenGames > 0) doc.chosenPlies = { games: chosenGames, of: games.length };
     writeFileAtomic(paths.summaryJson(config.out), `${JSON.stringify(doc, null, 2)}\n`);
     writeFileAtomic(paths.summaryMd(config.out), summaryMarkdown(doc));
 
     const byName = new Map(games.map((game) => [game.name, game]));
     const sheet = renderSheet({
-        games: games.map((game) => ({ name: game.name, engine: game.engine })),
+        games: games.map((game) => ({
+            name: game.name,
+            engine: game.engine,
+            chosen: chosenPlies(config, game.name),
+        })),
         languages: config.languages,
         labels: config.models.map((model) => model.label),
         run: (label, language, name) => {

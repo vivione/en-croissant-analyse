@@ -12,11 +12,11 @@ import type {
     ReviewResult,
 } from "@/review/types";
 import { datasetRecord, writeFileAtomic } from "../common";
-import type { CompareConfig, ModelConfig } from "./config";
+import { type CompareConfig, ConfigError, chosenPlies, type ModelConfig } from "./config";
 import type { CostMeter } from "./cost";
 import type { AnalysedGame } from "./engineStage";
 import { paths, readJsonLines, readRunFile } from "./layout";
-import { fatalHalt, isComplete } from "./results";
+import { chosenPlyProblem, fatalHalt, isComplete } from "./results";
 import type { Running } from "./running";
 import { instrumentedFetch, type RequestContext } from "./telemetry";
 
@@ -49,15 +49,46 @@ export interface CoachStageContext {
     stops: CoachStops;
 }
 
-export function coachOptions(config: CompareConfig, language: string): ReviewOptions {
+/**
+ * The session's options for one game run. `withSummary` false for a game with a ply list: the
+ * session then never asks for the game summary, whatever the summary entry holds.
+ */
+export function coachOptions(
+    config: CompareConfig,
+    language: string,
+    withSummary = true,
+): ReviewOptions {
     const base = defaultReviewOptions();
     return {
         ...base,
         limit: { type: "depth", value: config.depth },
         perspective: config.perspective,
         language,
-        coach: { ...base.coach, enabled: true, concurrency: config.requestsInFlight, tools: false },
+        coach: {
+            ...base.coach,
+            enabled: true,
+            concurrency: config.requestsInFlight,
+            tools: false,
+            summary: base.coach.summary && withSummary,
+        },
     };
+}
+
+/**
+ * Throws when a chosen ply gets no comment in its game (beyond the last move, forced). Called
+ * before the first coach request of any model, so that a wrong list costs nothing.
+ */
+export function checkChosenPlies(config: CompareConfig, games: AnalysedGame[]): void {
+    for (const analysed of games) {
+        for (const ply of chosenPlies(config, analysed.name) ?? []) {
+            const problem = chosenPlyProblem(analysed.engine, ply);
+            if (problem !== null) {
+                throw new ConfigError(
+                    `plies: ply ${ply} of ${analysed.name} cannot be commented: ${problem}. No coach request was sent.`,
+                );
+            }
+        }
+    }
 }
 
 function capabilitiesOf(provider: LlmProvider): OpenAICapabilities | null {
@@ -96,14 +127,23 @@ function writeDataset(
     writeFileAtomic(path, lines.length > 0 ? `${lines.join("\n")}\n` : "");
 }
 
-function countComments(result: ReviewResult): { done: number; failed: number } {
+/** Done and failed comments of the run, or of the chosen plies only. */
+function countComments(
+    result: ReviewResult,
+    chosen: readonly number[] | null,
+): { done: number; failed: number } {
     let done = 0;
     let failed = 0;
-    for (const entry of result.coach) {
+    const entries = chosen === null ? result.coach : chosen.map((p) => result.coach[p]);
+    for (const entry of entries) {
         if (entry?.status === "done") done++;
         else if (entry?.status === "error") failed++;
     }
     return { done, failed };
+}
+
+function chosenText(chosen: readonly number[]): string {
+    return `${chosen.length} chosen move${chosen.length === 1 ? "" : "s"}`;
 }
 
 /** Runs the coach rounds of one game run; "stop" when the model must not start another. */
@@ -117,6 +157,7 @@ async function runGame(
     const { config, meter, running } = ctx;
     const name = `${model.label} ${language} ${analysed.name}`;
     const target = paths.run(config.out, model.label, language, analysed.name);
+    const chosen = chosenPlies(config, analysed.name);
     const file = readRunFile(target, analysed.engine);
     if (file.state === "stale") {
         console.log(
@@ -124,8 +165,9 @@ async function runGame(
         );
     }
     const existing = file.state === "ok" ? file.result : null;
-    if (existing !== null && isComplete(existing)) {
-        console.log(`coach: ${name}: already complete`);
+    if (existing !== null && isComplete(existing, chosen)) {
+        const scope = chosen === null ? "" : ` (${chosenText(chosen)})`;
+        console.log(`coach: ${name}: already complete${scope}`);
         return "continue";
     }
     if (meter.reached) {
@@ -135,18 +177,23 @@ async function runGame(
     }
 
     const transcripts: CoachTranscript[] = [];
+    // A game with a ply list gets no game summary: a summary of a handful of comments says little
+    // and costs a request. The session's own `coach.summary` option turns it off, so no
+    // placeholder "done" entry has to be handed in and kept off the disk: the summary entry stays
+    // what it was (null for a new run, since the engine result has none). A comment found in an older result file that is not on the list
+    // is kept; retryCoach(chosen) asks only for the listed plies that are not done.
     const session = ReviewSession.restore(
         existing ?? analysed.engine,
         { engine: noProbeEngine, book: null, llm: provider },
-        coachOptions(config, language),
+        coachOptions(config, language, chosen === null),
         { onTranscript: (transcript) => transcripts.push(transcript) },
     );
     running.sessions.add(session);
     try {
         for (let round = 1; round <= MAX_ROUNDS; round++) {
-            await session.retryCoach();
+            await session.retryCoach(chosen ?? undefined);
             const snapshot = session.snapshot();
-            if (running.stopping || isComplete(snapshot) || meter.reached) break;
+            if (running.stopping || isComplete(snapshot, chosen) || meter.reached) break;
             if (fatalHalt(snapshot) !== null) break;
             if (round < MAX_ROUNDS) await sleep(ROUND_PAUSE_MS);
         }
@@ -169,10 +216,12 @@ async function runGame(
     if (caps !== null) {
         writeFileAtomic(paths.capabilities(config.out, model.label), `${JSON.stringify(caps)}\n`);
     }
-    const { done, failed } = countComments(result);
-    console.log(
-        `coach: ${name}: ${done} comments done, ${failed} failed; $${meter.total.toFixed(4)} spent so far`,
-    );
+    const { done, failed } = countComments(result, chosen);
+    const comments =
+        chosen === null
+            ? `${done} comments done, ${failed} failed`
+            : `${done} of ${chosenText(chosen)} commented, ${failed} failed`;
+    console.log(`coach: ${name}: ${comments}; $${meter.total.toFixed(4)} spent so far`);
     const fatal = fatalHalt(result);
     if (fatal !== null) {
         ctx.stops.fatal[model.label] = fatal;
@@ -181,7 +230,7 @@ async function runGame(
         );
         return "stop";
     }
-    if (!isComplete(result) && meter.reached) {
+    if (!isComplete(result, chosen) && meter.reached) {
         ctx.stops.budget = true;
         console.log(
             `coach: ${model.label}: budget reached during ${name}, no new game run is started`,
@@ -230,5 +279,6 @@ async function runModel(ctx: CoachStageContext, model: ModelConfig): Promise<voi
 
 /** The models run at the same time; inside one model the game runs go one after the other. */
 export async function runCoachStage(ctx: CoachStageContext): Promise<void> {
+    checkChosenPlies(ctx.config, ctx.games);
     await Promise.all(ctx.config.models.map((model) => runModel(ctx, model)));
 }

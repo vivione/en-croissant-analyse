@@ -8,6 +8,8 @@ export interface PlannedRun {
     game: string;
     engine: ReviewResult;
     run: ReviewResult | null;
+    /** The game's ply list from the config: only those comments, and no summary, are planned. */
+    chosen?: readonly number[] | null;
 }
 
 export interface RowInput {
@@ -33,6 +35,12 @@ export interface Row {
     commentsMissing: number;
     summariesPlanned: number;
     summariesDone: number;
+    /**
+     * In games with a ply list: comments outside the list and summaries that a result file keeps
+     * from earlier runs with another list or none. They are not counted above, but their requests
+     * are in the cost.
+     */
+    keptOffList: number;
     /** Comments and summaries whose text names at least one move nothing backs. */
     withUnverified: number;
     unverifiedMoves: number;
@@ -72,6 +80,11 @@ export function percentile(values: number[], fraction: number): number | null {
     return sorted[Math.min(sorted.length, rank) - 1];
 }
 
+/** Whether a comment or summary entry was asked for (and so may have cost something). */
+function isBilled(entry: { status: string } | null | undefined): boolean {
+    return entry?.status === "done" || entry?.status === "error";
+}
+
 export function aggregateRow(input: RowInput): Row {
     const row: Row = {
         label: input.label,
@@ -85,6 +98,7 @@ export function aggregateRow(input: RowInput): Row {
         commentsMissing: 0,
         summariesPlanned: 0,
         summariesDone: 0,
+        keptOffList: 0,
         withUnverified: 0,
         unverifiedMoves: 0,
         extraTurns: 0,
@@ -106,15 +120,25 @@ export function aggregateRow(input: RowInput): Row {
     let outputTokens = 0;
     let finishedCost = 0;
     let answered = 0;
-    for (const { game, engine, run } of input.runs) {
-        const plies = commentPlies(engine);
+    for (const { game, engine, run, chosen = null } of input.runs) {
+        const plies = chosen ?? commentPlies(engine);
+        // A summary is never asked for a game with a ply list; one left in an older result file
+        // (from a run without the list) is not counted either.
+        const withSummary = chosen === null && expectsSummary(engine);
         row.commentsPlanned += plies.length;
-        if (expectsSummary(engine)) row.summariesPlanned++;
+        if (withSummary) row.summariesPlanned++;
         if (run === null) {
             row.commentsMissing += plies.length;
             continue;
         }
-        if (isComplete(run)) {
+        if (chosen !== null) {
+            const listed = new Set(chosen);
+            run.coach.forEach((entry, ply) => {
+                if (!listed.has(ply) && isBilled(entry)) row.keptOffList++;
+            });
+            if (isBilled(run.summary)) row.keptOffList++;
+        }
+        if (isComplete(run, chosen)) {
             row.runsFinished++;
             finishedGames.add(game);
         }
@@ -138,7 +162,7 @@ export function aggregateRow(input: RowInput): Row {
                 answered++;
             }
         }
-        const summary = run.summary;
+        const summary = withSummary ? run.summary : null;
         if (summary?.status === "done") {
             row.summariesDone++;
             if (summary.unverified.length > 0) {
@@ -240,6 +264,8 @@ export interface SummaryDoc {
     stoppedModels: Record<string, CoachFailure>;
     rows: Row[];
     totals: ModelTotal[];
+    /** Set only when the config has a ply list: how many of the games have one. */
+    chosenPlies?: { games: number; of: number };
 }
 
 function money(value: number): string {
@@ -276,6 +302,11 @@ function rowSection(row: Row): string[] {
         `- Games finished: ${row.runsFinished} of ${row.runsPlanned}`,
         `- Comments written: ${row.commentsDone} of ${row.commentsPlanned}; failed: ${failed}${failed > 0 ? ` (${counts(row.commentsFailed)})` : ""}; missing: ${row.commentsMissing}`,
         `- Game summaries written: ${row.summariesDone} of ${row.summariesPlanned}`,
+        ...(row.keptOffList > 0
+            ? [
+                  `- Comments and summaries kept outside the chosen moves, from earlier runs with another ply list or none: ${row.keptOffList}. They are not counted above, but what they cost is in the cost below.`,
+              ]
+            : []),
         `- Comments that name a move nothing backs: ${row.withUnverified} (${row.unverifiedMoves} such moves in all)`,
         `- Extra requests to correct an answer: ${row.extraTurns}`,
         `- Answers cut off at the length limit: ${row.cappedRequests}`,
@@ -307,6 +338,20 @@ export function summaryMarkdown(doc: SummaryDoc): string {
             ? `Spent ${money(doc.spent)} with ${cap}. The cap was reached, so some game runs were cut short or not started. Raise \`budget\` and run again to finish them.`
             : `Spent ${money(doc.spent)} with ${cap}. The cap did not stop the run.`,
     );
+    if (doc.chosenPlies !== undefined && doc.chosenPlies.games > 0) {
+        const { games, of } = doc.chosenPlies;
+        out.push("");
+        out.push(
+            `Only chosen moves were commented in ${games} of ${of} games (the \`plies\` field of the config). For those games the comments planned are the chosen moves, and no game summary is planned or counted.`,
+        );
+        const kept = doc.rows.reduce((sum, row) => sum + row.keptOffList, 0);
+        if (kept > 0) {
+            out.push("");
+            out.push(
+                `The result files of those games also keep comments or summaries outside the chosen moves (${kept} in all), from earlier runs with another ply list or none. They are not counted, but the cost counts every request made for a game, so what they cost is still in it, and in the cost per finished game.`,
+            );
+        }
+    }
     for (const [label, failure] of Object.entries(doc.stoppedModels)) {
         out.push("");
         out.push(

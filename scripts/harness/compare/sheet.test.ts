@@ -137,3 +137,38 @@ test("with blind off the labels are shown and there is no key", () => {
     expect(html).not.toContain("<script>");
     expect(html).not.toContain('data-lang="1"');
 });
+
+test("a game with a ply list shows exactly those plies in game order and no summary", () => {
+    const other = engineResult(["book", "best", "mistake", "forced", "blunder", "good", "best"]);
+    const games = [
+        { name: "game-one", engine },
+        { name: "game-two", engine: other, chosen: [7, 2, 6] },
+    ];
+    const input = {
+        games,
+        languages: ["English"],
+        labels: ["alpha", "beta", "gamma"],
+        run: (label: string) => runs.get(label) ?? null,
+        movesPerGame: 5,
+    };
+    const { html, key } = renderSheet({ ...input, blind: true });
+    const [one, two] = html.split('<article class="game">').slice(1);
+    // The unlisted game is as before: its 5 selected plies, then the summary.
+    const plyIds = (part: string) => [...part.matchAll(/data-ply="([^"]+)"/g)].map((m) => m[1]);
+    expect(plyIds(one)).toEqual(["2", "3", "5", "7", "8", "summary"]);
+    expect(plyIds(two)).toEqual(["2", "6", "7"]);
+    expect(two).not.toContain("Game summary");
+    // Byte for byte what the same game gives in a sheet without any ply list.
+    const articles = (text: string) => text.match(/<article class="game">[\s\S]*?<\/article>/g);
+    expect(articles(html)?.[0]).toBe(articles(sheet(true, ["English"]).html)?.[0]);
+    const k = key as NonNullable<typeof key>;
+    expect(Object.keys(k["game-one"])).toEqual(["2", "3", "5", "7", "8", "summary"]);
+    expect(Object.keys(k["game-two"])).toEqual(["2", "6", "7"]);
+    expect(Object.values(k["game-two"]["6"])).toEqual(
+        blindOrder(["alpha", "beta", "gamma"], other.game.key, 6),
+    );
+    // Blind off: the same plies, the labels shown, no key.
+    const open = renderSheet({ ...input, blind: false });
+    expect(open.key).toBe(null);
+    expect(plyIds(open.html.split('<article class="game">')[2])).toEqual(["2", "6", "7"]);
+});
