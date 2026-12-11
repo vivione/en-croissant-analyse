@@ -234,8 +234,11 @@ model in a new process and answers 8 requests (a few minutes):
 python3 -u training/generate.py --requests /workspace/data/eval-requests.jsonl --out /workspace/out/dry-run/answers-check.jsonl --limit 8 2>&1 | tee -a /workspace/dry-run.log
 ```
 
-It should end with `8 of 8 requests answered`. The untrained model usually wraps its JSON in a
-code fence, so "bare JSON" may be 0 while "would be accepted by the app" is 8; that is expected.
+It should print `Batch check passed: generating in batches` before the answers and end with
+`8 of 8 requests answered`. The untrained model usually wraps its JSON in a code fence, so
+"bare JSON" may be 0 while "would be accepted by the app" is 8; that is expected. If it prints
+`warning: the batch check did not pass` instead, the answers still come, but treat it as a failed
+dry run (see "If something goes wrong" below).
 
 If either command stops with `STOPPED: ...` or an error, read the message: it says what is wrong.
 Do not go on to the real run; see "If something goes wrong" below. Send `/workspace/dry-run.log` (download it from
@@ -284,6 +287,11 @@ Follow it (press Ctrl+C to stop following; the training goes on). Use `all.log` 
 ```bash
 tail -f /workspace/out/pilot-1/train.log
 ```
+
+With the overnight command, each of the two answer runs should print
+`Batch check passed: generating in batches` in `all.log` a few minutes after it starts. If one
+prints `warning: the batch check did not pass`, it is writing its answers one at a time, many
+times slower, while the pod bills: stop it as "If something goes wrong" below says.
 
 If you prefer `tmux` (a terminal that keeps running when you disconnect), install it and start a
 session:
@@ -355,10 +363,10 @@ Run `generate.py` twice on the same requests: once with the adapter (the trained
 without it (the untrained model, the control). Both use the same prompt, thinking off, and the
 sampling a server applies when the app sends no temperature. Each takes roughly 15 to 60 minutes
 for a few hundred requests (an estimate; it prints its speed as it goes). It generates 4 requests
-at a time after checking, on two requests, that a batch predicts the same next words as one
-request at a time (it prints the figures as a `Batch check` line). If the check does not pass it
-goes one at a time, which is many times slower: stop it with Ctrl+C and report the lines it
-printed.
+at a time (`--batch-size`) after a check on two requests: they are answered together, and each
+word the batch wrote must be the one the model prefers when it reads that request alone, or as
+good as (it prints the figures as a `Batch check` line). If the check does not pass, it goes one
+request at a time, which is many times slower: see "If something goes wrong" below.
 
 The trained model:
 
@@ -423,6 +431,18 @@ If something goes wrong:
   Terminate) until you have an answer. It means the installed version renders or masks the text
   differently from what the kit was written for, and a training run would teach the model the
   wrong thing.
+- **The batch check does not pass** (`warning: the batch check did not pass`, or
+  `the batch check itself failed`): the answers are still right, but they are written one request
+  at a time, many times slower (on our run 3 words a second against 40 with `--batch-size 16`).
+  Stop the run: Ctrl+C if it runs in your terminal, or this if it runs in the background:
+
+  ```bash
+  pkill -INT -f training/generate.py
+  ```
+
+  The answers written so far are kept, and the same command later continues after them. Send the
+  `Batch check` lines of the log. `--no-batch-check` starts the batches without the check; use it
+  only once someone has read those lines and found the batches sound.
 - **A line of the data is wrong** (`STOPPED: train.jsonl line 17: ...`): the file is not the one
   the dataset tool wrote, or it was cut during the upload. Upload it again.
 - **No CUDA GPU was found**: you are not on the GPU machine, or the pod has no GPU. If

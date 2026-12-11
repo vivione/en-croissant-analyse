@@ -352,20 +352,27 @@ class Helpers(unittest.TestCase):
         self.assertEqual(C.checkpoint_step(None), 0)
 
     def test_batch_agreement_verdict(self):
-        def row(same, mean, n=50, top=0.2):
-            return {"positions": n, "argmaxEqual": same, "top1Mean": mean, "top1Max": top}
+        def row(at_top, mean, n=50, top=0.13, pad=168):
+            return {"positions": n, "atTop": at_top, "gapMean": mean, "gapMax": top, "padTokens": pad}
 
-        # The figures of a GPU run with a trained adapter: rounding only.
-        ok, detail = C.batch_agreement_verdict([row(50, 0.006), row(48, 0.009)])
+        # Figures of the size a GPU run showed: rounding only.
+        ok, detail = C.batch_agreement_verdict([row(50, 0.0, top=0.0, pad=0), row(48, 0.005)])
         self.assertTrue(ok)
         self.assertIn("48 of 50", detail)
-        # Too many different tokens, too far apart, an empty answer, nothing compared, not a number.
-        self.assertFalse(C.batch_agreement_verdict([row(50, 0.006), row(40, 0.009)])[0])
-        self.assertFalse(C.batch_agreement_verdict([row(50, 0.3)])[0])
-        self.assertFalse(C.batch_agreement_verdict([row(0, 0.0, n=0)])[0])
+        self.assertIn("168 padding tokens", detail)
+        # At the limits.
+        self.assertTrue(C.batch_agreement_verdict([row(45, 0.1, top=1.0)])[0])
+        # Too few tokens at the top, too far behind on average, one token far behind.
+        self.assertFalse(C.batch_agreement_verdict([row(50, 0.0), row(44, 0.0)])[0])
+        self.assertFalse(C.batch_agreement_verdict([row(50, 0.1001)])[0])
+        self.assertFalse(C.batch_agreement_verdict([row(49, 0.08, top=4.0)])[0])
+        # An empty answer (also next to a good one), nothing compared, not a number.
+        ok, detail = C.batch_agreement_verdict([row(50, 0.006), row(0, 0.0, n=0)])
+        self.assertFalse(ok)
+        self.assertIn("an answer with no tokens", detail)
         self.assertFalse(C.batch_agreement_verdict([])[0])
         self.assertFalse(C.batch_agreement_verdict([row(50, float("nan"))])[0])
-        self.assertTrue(C.batch_agreement_verdict([row(45, 0.1)])[0])
+        self.assertFalse(C.batch_agreement_verdict([row(50, 0.0, top=float("nan"))])[0])
 
     def test_warmup(self):
         self.assertEqual(C.warmup_steps_for(2000, 1, 8, 2, 0.05), (500, 25))

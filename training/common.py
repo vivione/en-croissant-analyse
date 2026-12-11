@@ -596,35 +596,45 @@ def checkpoint_step(path: str | None) -> int:
     return int(m.group(1)) if m else 0
 
 
-# The batch check of generate.py: limits on how far the batched path may be
-# from the one-at-a-time path. Measured on an H100 with a trained adapter
-# (unsloth 2026.12.6, 4-bit, 16-bit arithmetic): the same most likely token at
-# 48 to 50 of 50 positions, its log-probability 0.01 apart on average and 0.14
-# at most, and the same figures for a batch that needs no padding at all.
-BATCH_CHECK_MIN_SAME = 0.9  # share of positions with the same most likely token
-BATCH_CHECK_MAX_MEAN = 0.1  # mean difference of that token's log-probability
+# The batch check of generate.py: how far the tokens a batch generates may be
+# from what the one-at-a-time path finds most likely. A first GPU run (H100,
+# unsloth 2026.12.6, 4-bit, 16-bit arithmetic, a trained adapter) compared the
+# predictions of the two paths for the same 50 tokens: the same most likely
+# token at 48 and 50 of 50 positions, and where it differed the two candidates
+# were 0.12 apart; a batch that needs no padding showed the same. That is
+# rounding. A fault (padding on the wrong side, a cache that ignores the
+# padding) gives tokens the other path finds unlikely, far beyond these limits.
+BATCH_CHECK_MIN_AT_TOP = 0.9  # share of tokens that are also the most likely one at a time
+BATCH_CHECK_MAX_MEAN_GAP = 0.1  # mean log-probability behind the most likely token
+BATCH_CHECK_MAX_GAP = 1.0  # the same for the worst token
 
 
 def batch_agreement_verdict(rows: list[dict]) -> tuple[bool, str]:
-    """Is the batched path as good as the one-at-a-time path? (ok, the figures in words)
+    """Does a batch generate what the one-at-a-time path would? (ok, the figures in words)
 
-    rows: one per compared request, from batch_agreement: positions,
-    argmaxEqual, top1Mean, top1Max.
+    rows: one per compared request, from batch_agreement: positions, atTop,
+    gapMean, gapMax, padTokens.
     """
     if not rows:
         return False, "nothing was compared"
     ok, parts = True, []
     for r in rows:
         n = r["positions"]
+        padding = f"{r.get('padTokens', 0)} padding tokens"
         if n <= 0:
             ok = False
-            parts.append("an answer with no tokens")
+            parts.append(f"a request with {padding}: an answer with no tokens")
             continue
-        if r["argmaxEqual"] < BATCH_CHECK_MIN_SAME * n or not r["top1Mean"] <= BATCH_CHECK_MAX_MEAN:
+        within = (
+            r["atTop"] >= BATCH_CHECK_MIN_AT_TOP * n
+            and r["gapMean"] <= BATCH_CHECK_MAX_MEAN_GAP
+            and r["gapMax"] <= BATCH_CHECK_MAX_GAP
+        )  # a comparison with "not a number" is false, so that fails too
+        if not within:
             ok = False
         parts.append(
-            f"the same most likely token at {r['argmaxEqual']} of {n} positions, its log-probability "
-            f"{r['top1Mean']:.3f} apart on average and {r['top1Max']:.2f} at most"
+            f"a request with {padding}: {r['atTop']} of {n} tokens are the most likely one, the others "
+            f"{r['gapMax']:.2f} behind it at most (on average over all tokens {r['gapMean']:.3f})"
         )
     return ok, "; ".join(parts)
 
@@ -939,52 +949,46 @@ def _forward_logits(model, inputs: dict):
 
 
 def batch_agreement(model, tokenizer, pair: list[tuple[str, str]], content_list: bool, n_tokens: int, stop_ids: set[int]) -> list[dict]:
-    """How close the batched path is to the one-at-a-time path, for a few requests.
+    """Score what a batch generates with the one-at-a-time path, for a few requests.
 
-    Each request is first answered on its own, greedily, for n_tokens tokens.
-    Then the prompt with that answer goes through the model alone and in a
-    left-padded batch with the other requests, and the two predictions of
-    every token of the answer are compared.
+    The requests are answered together, greedily, for n_tokens tokens: the
+    real batch path, with left padding and the cache. Then each prompt with
+    the batch's answer goes through the model on its own, in one plain forward
+    pass without padding, and every token the batch chose is compared with the
+    token that pass finds most likely at that place.
 
     Comparing two greedy texts instead is too strict: a fine-tuned model often
     finds two words almost equally likely, and rounding (the arithmetic is
-    16-bit) then decides between them differently in a batch. On a GPU run with
-    a trained adapter the two texts parted after 160 characters at a word whose
-    two candidates were 0.12 apart, while every figure below was the same for
-    a batch with no padding at all, which is rounding and not a fault.
+    16-bit) then decides between them differently in a batch, after which the
+    two texts differ for good. On a GPU run with a trained adapter they parted
+    after 160 characters, at a word whose two candidates were 0.12 apart.
+    Scoring the batch's own tokens does not have that problem: a token chosen
+    by rounding is still (almost) the most likely one.
     """
     import torch
 
-    tok = text_tokenizer(tokenizer)
-    tok.padding_side = "left"
-    singles = [generate_one(model, tokenizer, s, u, content_list, n_tokens, True, stop_ids) for s, u in pair]
-    prompts = [render_prompt_text(tokenizer, s, u, content_list) for s, u in pair]
-    fulls = [p + r["raw"] for p, r in zip(prompts, singles)]
-
-    def count(text: str) -> int:
-        return len(tok([text], add_special_tokens=False)["input_ids"][0])
-
-    answer_tokens = [count(f) - count(p) for f, p in zip(fulls, prompts)]
-    batch_logits = _forward_logits(model, _text_inputs(tokenizer, fulls))
+    batched = generate_batch(model, tokenizer, pair, content_list, n_tokens, True, stop_ids)
+    width = max(r["promptTokens"] for r in batched)
     rows = []
-    for i, n in enumerate(answer_tokens):
-        if n <= 0:
-            rows.append({"positions": 0, "argmaxEqual": 0, "top1Mean": float("nan"), "top1Max": float("nan")})
+    for (system, user), res in zip(pair, batched):
+        chosen = res["ids"]
+        row = {"positions": len(chosen), "atTop": 0, "gapMean": float("nan"), "gapMax": float("nan"),
+               "padTokens": width - res["promptTokens"]}
+        rows.append(row)
+        if not chosen:
             continue
-        single_logits = _forward_logits(model, _text_inputs(tokenizer, [fulls[i]]))
-        # The positions that predict the answer's tokens: the last n before the end.
-        alone = torch.log_softmax(single_logits[0, -(n + 1):-1].float(), dim=-1)
-        batched = torch.log_softmax(batch_logits[i, -(n + 1):-1].float(), dim=-1)
-        best = alone.max(dim=-1)
-        apart = (batched.gather(-1, best.indices.unsqueeze(-1)).squeeze(-1) - best.values).abs()
-        rows.append({
-            "positions": n,
-            "argmaxEqual": int((batched.argmax(dim=-1) == best.indices).sum().item()),
-            "top1Mean": float(apart.mean().item()),
-            "top1Max": float(apart.max().item()),
-        })
-        del single_logits, alone, batched
-    del batch_logits
+        prompt = _text_inputs(tokenizer, [render_prompt_text(tokenizer, system, user, content_list)])["input_ids"]
+        start = prompt.shape[1]
+        ids = torch.cat([prompt, torch.tensor([chosen], dtype=prompt.dtype, device=prompt.device)], dim=1)
+        inputs = {"input_ids": ids, "attention_mask": torch.ones_like(ids), "mm_token_type_ids": torch.zeros_like(ids)}
+        logits = _forward_logits(model, inputs)
+        # The logits at one position predict the next token: those of the
+        # answer's tokens start at the last position of the prompt.
+        logp = torch.log_softmax(logits[0, start - 1: start - 1 + len(chosen)].float(), dim=-1)
+        best = logp.max(dim=-1).values
+        gap = best - logp.gather(-1, ids[0, start:].unsqueeze(-1)).squeeze(-1)
+        row.update(atTop=int((gap <= 0).sum().item()), gapMean=float(gap.mean().item()), gapMax=float(gap.max().item()))
+        del logits, logp, best, gap
     torch.cuda.empty_cache()
     return rows
 
@@ -995,7 +999,9 @@ def _result(tokenizer, new_ids: list[int], prompt_tokens: int, stop_ids: set[int
     n = count_until_stop(new_ids, stop_ids, pad_id)
     if not finished and n < len(new_ids):
         finished = True  # stopped on a stop id whose text clean_answer does not know
-    return {"answer": answer, "finished": finished, "promptTokens": int(prompt_tokens), "outputTokens": n, "raw": raw}
+    # ids: the generated tokens up to and including the stop token, for the batch check.
+    return {"answer": answer, "finished": finished, "promptTokens": int(prompt_tokens), "outputTokens": n, "raw": raw,
+            "ids": list(new_ids[:n])}
 
 
 def batch_matches_single(tokenizer, system: str, user: str, content_list: bool) -> tuple[bool, str]:

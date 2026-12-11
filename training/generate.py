@@ -169,16 +169,17 @@ def check_template(tokenizer, first, saved_template):
 
 
 def batch_agrees(model, tokenizer, todo, content_list, stop_ids) -> bool:
-    """Does the batch path predict what the one-at-a-time path predicts, for the first two requests?
+    """Does a batch generate what the one-at-a-time path would?
 
     The batch path (left padding, a plain tokenizer call) is not in the
     notebook; this catches a batch path that runs but answers differently.
-    See common.batch_agreement for what is compared and why two greedy texts
-    are not.
+    The shortest and the longest request are answered together, the pair that
+    needs the most padding, and common.batch_agreement scores the result.
     """
-    pair = [(r["system"], r["user"]) for r in todo[:2]]
+    by_length = sorted(todo, key=lambda r: len(r["system"]) + len(r["user"]))
+    pair = [(r["system"], r["user"]) for r in (by_length[0], by_length[-1])]
     ok, detail = C.batch_agreement_verdict(C.batch_agreement(model, tokenizer, pair, content_list, 50, stop_ids))
-    print(f"Batch check, batched against one at a time: {detail}")
+    print(f"Batch check, the answers of a batch scored one request at a time: {detail}")
     return ok
 
 
@@ -205,12 +206,14 @@ def run(args, model, tokenizer, todo, model_label, saved_template):
             agrees = False
             torch.cuda.empty_cache()
         if agrees:
-            print("Batch check passed: the differences are rounding; generating in batches")
+            print("Batch check passed: generating in batches")
         else:
             print("warning: the batch check did not pass; generating one request at a time (the notebook's "
-                  "path, many times slower). Stop with Ctrl+C and report the lines above; "
-                  "--no-batch-check skips the check")
+                  "path, many times slower). Stop the run and report the lines above "
+                  "(training/README.md, \"If something goes wrong\")")
             batch_size = 1
+    elif batch_size > 1 and len(todo) >= 2:
+        print("warning: --no-batch-check: generating in batches without the batch check")
     # Longest first: batches of similar length waste less padding, and a
     # memory problem shows up at the start rather than after an hour.
     todo = sorted(todo, key=lambda r: -(len(r["system"]) + len(r["user"])))
