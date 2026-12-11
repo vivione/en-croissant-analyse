@@ -443,6 +443,7 @@ If something goes wrong:
   The answers written so far are kept, and the same command later continues after them. Send the
   `Batch check` lines of the log. `--no-batch-check` starts the batches without the check; use it
   only once someone has read those lines and found the batches sound.
+
 - **A line of the data is wrong** (`STOPPED: train.jsonl line 17: ...`): the file is not the one
   the dataset tool wrote, or it was cut during the upload. Upload it again.
 - **No CUDA GPU was found**: you are not on the GPU machine, or the pod has no GPU. If
