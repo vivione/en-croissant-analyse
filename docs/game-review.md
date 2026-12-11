@@ -585,6 +585,9 @@ Drop every record whose `unverified` list is not empty: the teacher named a move
 To build a training set from many games, with chosen moves and comments checked by other models,
 see [Building a training set](#building-a-training-set).
 
+To fine-tune Gemma 4 31B on such a set with one rented GPU, step by step, see the kit in
+[`training/README.md`](../training/README.md).
+
 A student without tool calling works in the app: the engine tool is optional, and the adapter
 stops offering it when the server rejects tools.
 

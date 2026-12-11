@@ -1,0 +1,39 @@
+# Install pins of the fine-tuning kit.
+#
+# They follow the install cell of Unsloth's official Gemma4_(31B)-Text notebook
+# (the branch for machines that are not Google Colab). Some of them must be
+# installed with --no-deps, which a requirements file cannot say for one line
+# only, so do NOT use `pip install -r` on this file. Run the commands of
+# training/README.md, step 4, which are:
+#
+#   pip install unsloth==2026.12.6
+#   pip install --no-deps transformers==5.5.0 "tokenizers>=0.22.0,<=0.23.0"
+#   pip install "huggingface_hub>=1.5.0,<2.0"
+#   pip install "$(python3 training/common.py torchcodec-spec)"
+#   pip install --no-deps --upgrade timm
+#
+# This file lists the same pins, for reference and for tools that read it.
+
+# Unsloth: loading in 4-bit, LoRA, the Gemma 4 chat templates and the
+# answer-only loss. The notebook installs the latest version; 2026.12.6 was the
+# latest on PyPI when the kit was written (10 December 2026). It brings torch,
+# trl, peft, bitsandbytes, accelerate and datasets in the ranges it supports.
+# Pinning unsloth does not freeze the install: unsloth_zoo (>=2026.12.5) and
+# those packages are left to pip, so a later install can differ. train.py
+# records the versions actually installed in run.json ("versions").
+unsloth==2026.12.6
+
+# The notebook pins this exact transformers version (with --no-deps), although
+# unsloth itself allows up to 5.18.0.
+transformers==5.5.0
+tokenizers>=0.22.0,<=0.23.0
+
+# The notebook's range for the Hugging Face download library.
+huggingface_hub>=1.5.0,<2.0
+
+# The notebook installs torchcodec in a version chosen from the installed torch
+# (`python3 training/common.py torchcodec-spec` prints it) and timm, which it
+# comments "For Gemma 4 vision/audio". This kit trains on text only; they are
+# installed anyway so that the model loads exactly as in the notebook.
+torchcodec
+timm

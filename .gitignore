@@ -28,3 +28,6 @@ tsconfig.tsbuildinfo
 *.sw?
 
 src-tauri/gen/
+
+# Python (training/)
+__pycache__/
