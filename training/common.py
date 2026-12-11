@@ -790,21 +790,66 @@ def sampling_kwargs(greedy: bool) -> dict:
     return {"do_sample": True, "temperature": 1.0, "top_p": 0.95, "top_k": 64}
 
 
-def generate_one(model, tokenizer, system: str, user: str, content_list: bool, max_new_tokens: int, greedy: bool, stop_ids: set[int]) -> dict:
-    """One request, exactly the notebook's inference cell (plus the stop ids)."""
+def _text_inputs(tokenizer, texts: list[str]) -> dict:
+    """Token ids of rendered prompts, on the GPU, for model.generate.
+
+    The rendered text already holds <bos> from the template, hence
+    add_special_tokens=False. On a GPU run (unsloth 2026.12.6, transformers
+    5.5.0) these ids were the exact start of the training ids, while the
+    processor's own tokenizing path (apply_chat_template with tokenize=True)
+    only takes the content-list message form, which renders the system turn
+    with one more space than the training text. mm_token_type_ids is what the
+    processor adds for a text-only prompt: all zeros.
+    """
     import torch
 
     tok = text_tokenizer(tokenizer)
-    inputs = tokenizer.apply_chat_template(
-        conversation(system, user, content_list=content_list),
-        add_generation_prompt=True,  # Must add for generation
-        return_tensors="pt",
-        tokenize=True,
-        return_dict=True,
-    ).to("cuda")
-    extra = {"eos_token_id": sorted(stop_ids)} if stop_ids else {}
+    enc = tok(texts, return_tensors="pt", padding=len(texts) > 1, add_special_tokens=False)
+    inputs = {"input_ids": enc["input_ids"].to("cuda"), "attention_mask": enc["attention_mask"].to("cuda")}
+    inputs["mm_token_type_ids"] = torch.zeros_like(inputs["input_ids"])
+    return inputs
+
+
+def _generate(model, inputs: dict, **kwargs):
+    """model.generate; without mm_token_type_ids when the model does not take it."""
+    import torch
+
     with torch.no_grad():
-        outputs = model.generate(**inputs, max_new_tokens=max_new_tokens, use_cache=True, **sampling_kwargs(greedy), **extra)
+        try:
+            return model.generate(**inputs, **kwargs)
+        except (TypeError, ValueError) as e:
+            if "mm_token_type_ids" not in str(e) or "mm_token_type_ids" not in inputs:
+                raise
+            rest = {k: v for k, v in inputs.items() if k != "mm_token_type_ids"}
+            return model.generate(**rest, **kwargs)
+
+
+def generate_one(model, tokenizer, system: str, user: str, content_list: bool, max_new_tokens: int, greedy: bool, stop_ids: set[int]) -> dict:
+    """One request.
+
+    With the content-list form this is the notebook's inference cell (plus the
+    stop ids). With the string form, the form the training text is made of,
+    the prompt is rendered to text and tokenized by the plain tokenizer: the
+    processor cannot tokenize string content itself.
+    """
+    import torch
+
+    tok = text_tokenizer(tokenizer)
+    extra = {"eos_token_id": sorted(stop_ids)} if stop_ids else {}
+    kwargs = dict(max_new_tokens=max_new_tokens, use_cache=True, **sampling_kwargs(greedy), **extra)
+    if content_list:
+        inputs = tokenizer.apply_chat_template(
+            conversation(system, user, content_list=True),
+            add_generation_prompt=True,  # Must add for generation
+            return_tensors="pt",
+            tokenize=True,
+            return_dict=True,
+        ).to("cuda")
+        with torch.no_grad():
+            outputs = model.generate(**inputs, **kwargs)
+    else:
+        inputs = _text_inputs(tokenizer, [render_prompt_text(tokenizer, system, user, False)])
+        outputs = _generate(model, inputs, **kwargs)
     prompt_len = inputs["input_ids"].shape[1]
     new = outputs[0][prompt_len:].tolist()
     return _result(tokenizer, new, prompt_len, stop_ids, getattr(tok, "pad_token_id", None))
@@ -816,29 +861,18 @@ def generate_batch(model, tokenizer, prompts: list[tuple[str, str]], content_lis
     Decoder-only models continue from the last position of each row, so the
     padding has to be on the left: with right padding, the shorter prompts
     would end in pad tokens and the model would continue after the padding.
-    The text already holds <bos> from the template, hence add_special_tokens=False.
     """
-    import torch
-
     tok = text_tokenizer(tokenizer)
     tok.padding_side = "left"
     texts = [render_prompt_text(tokenizer, s, u, content_list) for s, u in prompts]
-    enc = tok(texts, return_tensors="pt", padding=True, add_special_tokens=False).to("cuda")
+    inputs = _text_inputs(tokenizer, texts)
     extra = {"eos_token_id": sorted(stop_ids)} if stop_ids else {}
-    with torch.no_grad():
-        outputs = model.generate(
-            input_ids=enc["input_ids"],
-            attention_mask=enc["attention_mask"],
-            max_new_tokens=max_new_tokens,
-            use_cache=True,
-            **sampling_kwargs(greedy),
-            **extra,
-        )
-    width = enc["input_ids"].shape[1]
+    outputs = _generate(model, inputs, max_new_tokens=max_new_tokens, use_cache=True, **sampling_kwargs(greedy), **extra)
+    width = inputs["input_ids"].shape[1]
     results = []
     for row in range(len(prompts)):
         new = outputs[row][width:].tolist()
-        prompt_tokens = int(enc["attention_mask"][row].sum().item())
+        prompt_tokens = int(inputs["attention_mask"][row].sum().item())
         results.append(_result(tokenizer, new, prompt_tokens, stop_ids, getattr(tok, "pad_token_id", None)))
     return results
 
@@ -853,7 +887,14 @@ def _result(tokenizer, new_ids: list[int], prompt_tokens: int, stop_ids: set[int
 
 
 def batch_matches_single(tokenizer, system: str, user: str, content_list: bool) -> tuple[bool, str]:
-    """Do the batch path (text then tokenizer) and the notebook path give the same ids?"""
+    """Do the batch path (text then tokenizer) and the single-request path give the same ids?
+
+    With the string form both paths tokenize the same rendered text, so there
+    is nothing to compare; with the content-list form the single path is the
+    processor's own tokenizing.
+    """
+    if not content_list:
+        return True, ""
     tok = text_tokenizer(tokenizer)
     single = tokenizer.apply_chat_template(
         conversation(system, user, content_list=content_list),
