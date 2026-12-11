@@ -43,11 +43,13 @@ The L40S probably sits between the A100 and the A6000. On an A6000 the training 
 whole night. The dry run (step 4) prints the real speed of your GPU: if its estimate is beyond
 your budget, stop the pod and re-plan before the real run.
 
-Be aware: these scripts were written from Unsloth's official Gemma 4 31B notebook and checked on
-a computer without a GPU. **The authors have not run them on a GPU yet.** That is why step 4 has a
-**dry run**: it trains for a few steps on the longest lines and generates one answer, so that any
-problem shows up in minutes rather than after hours. The scripts also check themselves before
-training and stop with an explanation when something is off.
+Be aware: these scripts were written from Unsloth's official Gemma 4 31B notebook. Their first
+run on a GPU (one H100, December 2026, with the package versions step 4 installs) found and fixed
+problems in the generation path. Libraries change every month, so another GPU or a later install
+can behave differently. That is why step 4 has a **dry run**: it trains for a few steps on the longest lines, then a second
+command generates a few answers, so that any problem shows up in minutes rather than after
+hours. The scripts also check themselves before training and stop with an explanation when
+something is off.
 
 ## 2. Choosing and renting the GPU
 
@@ -221,13 +223,22 @@ A good dry run prints, in this order:
    examples`, the name of the data collator, and `The labels of a real training batch ... equal
    the masked column`.
 7. A few lines of training progress with a `loss` value, then `Evaluation ... works`.
-8. One generated answer next to its reference answer. After only 4 training steps, the answer
-   may still be poor or not valid JSON; that is fine here.
-9. `Peak GPU memory: ... GB`, the training speed in tokens per second and the **estimated time
-   of the real run**. Write those down.
+8. `Peak GPU memory: ... GB`, the training speed in tokens per second and the **estimated time
+   of the real run**. Write those down. (Unsloth uses the free memory of the GPU to go faster,
+   so the peak is not the least the training needs.)
 
-If it stops with `STOPPED: ...`, read the message: it says what is wrong. Do not go on to the real
-run; see "If something goes wrong" below. Send `/workspace/dry-run.log` (download it from
+Then check the generation path, which the answers of step 6 depend on. This loads the untrained
+model in a new process and answers 8 requests (a few minutes):
+
+```bash
+python3 -u training/generate.py --requests /workspace/data/eval-requests.jsonl --out /workspace/out/dry-run/answers-check.jsonl --limit 8 2>&1 | tee -a /workspace/dry-run.log
+```
+
+It should end with `8 of 8 requests answered`. The untrained model usually wraps its JSON in a
+code fence, so "bare JSON" may be 0 while "would be accepted by the app" is 8; that is expected.
+
+If either command stops with `STOPPED: ...` or an error, read the message: it says what is wrong.
+Do not go on to the real run; see "If something goes wrong" below. Send `/workspace/dry-run.log` (download it from
 JupyterLab's file browser), then **Stop** the pod (not Terminate: the model download is kept)
 until you have an answer.
 

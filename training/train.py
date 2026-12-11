@@ -71,7 +71,7 @@ def parse_args(argv=None):
     p.add_argument("--limit", type=int, help="use only the first N training lines (for tests)")
     p.add_argument("--dry-run", action="store_true",
                    help=f"{DRY_TRAIN_LINES} training lines (the longest), {DRY_HELDOUT_LINES} held-out lines, "
-                        f"{DRY_STEPS} steps, one generation, then exit")
+                        f"{DRY_STEPS} steps, one evaluation, then exit")
     p.add_argument("--save-steps", type=int, default=50, help="write a checkpoint every this many updates (for --resume)")
     p.add_argument("--resume", action="store_true", help="continue from the last checkpoint in --out")
     return p.parse_args(argv)
@@ -351,8 +351,7 @@ def main(argv=None):
     }
 
     if args.dry_run:
-        dry_run_end(args, trainer, model, tokenizer, heldout or used, bool(heldout), content_list, report,
-                    sum(train_lengths), train_seconds, trained_tokens)
+        dry_run_end(args, trainer, report, sum(train_lengths), train_seconds, trained_tokens)
         return
 
     # ---- 8. Save -----------------------------------------------------------
@@ -525,35 +524,15 @@ def check_eval_mask(trainer) -> None:
               "so it is not comparable with the training loss (its trend is still useful).")
 
 
-def dry_run_end(args, trainer, model, tokenizer, gen_pool, from_heldout, content_list, report,
-                full_train_tokens, train_seconds, dry_tokens) -> None:
+def dry_run_end(args, trainer, report, full_train_tokens, train_seconds, dry_tokens) -> None:
     if trainer.eval_dataset is not None:
         metrics = trainer.evaluate()
         print(f"Evaluation on {len(trainer.eval_dataset)} held-out lines works: loss {metrics.get('eval_loss')}")
         report["dryEvalLoss"] = metrics.get("eval_loss")
 
-    req = gen_pool[0]
-    stop_ids = C.stop_token_ids(tokenizer, model)
-    C.prepare_for_generation(model)  # out of training mode, or the generation takes for ever
-    t0 = time.time()
-    result = C.generate_one(model, tokenizer, req["system"], req["user"], content_list, 700, False, stop_ids)
-    seconds = time.time() - t0
-    problems = C.answer_problems(result["answer"])
-    print(f"\n===== Generation on {'held-out' if from_heldout else 'training'} line {req['id']} "
-          f"(thinking off, {result['outputTokens']} tokens in {seconds:.1f} s) =====")
-    print(result["answer"])
-    print("===== reference answer =====")
-    print(req.get("assistant") or req.get("reference"))
-    print("=====")
-    print("The generated answer is a valid comment." if not problems else
-          "The generated answer is not a valid comment yet (normal after 4 steps): " + "; ".join(problems))
-    if not result["finished"]:
-        print("note: the answer hit the 700-token cap without an end-of-turn marker")
-
     tps = dry_tokens / train_seconds if train_seconds else 0
     peak = C.peak_memory_gb()
-    report.update(peakMemory=peak, dryGeneration={"answer": result["answer"], "valid": not problems,
-                                                  "outputTokens": result["outputTokens"], "seconds": round(seconds, 1)})
+    report.update(peakMemory=peak)
     with open(os.path.join(args.out, "dry-run.json"), "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=2)
     print(f"\nPeak GPU memory: {peak['reserved_gb']} GB reserved of {peak['gpu_total_gb']} GB "
@@ -564,6 +543,12 @@ def dry_run_end(args, trainer, model, tokenizer, gen_pool, from_heldout, content
         print(f"Estimated time for the real run: {full_train_tokens:,} tokens x {args.epochs:g} epochs / {tps:,.0f} "
               f"tokens/s = about {hours:.1f} hours, plus evaluation.")
     print(f"Dry run complete. Report: {os.path.join(args.out, 'dry-run.json')}")
+    # Generation is checked by generate.py, in its own process: a generation
+    # inside the training process failed on a first GPU run (training mode,
+    # then PyTorch's compile step), and generate.py is the code that is used.
+    print("Now check the generation path with the untrained model (8 requests, a few minutes):")
+    print(f"  python3 -u training/generate.py --requests {args.heldout or args.train} "
+          f"--out {os.path.join(args.out, 'answers-check.jsonl')} --limit 8")
 
 
 if __name__ == "__main__":

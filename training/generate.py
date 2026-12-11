@@ -36,9 +36,13 @@ def parse_args(argv=None):
     p.add_argument("--max-new-tokens", type=int, default=700, help="cap on each answer, in tokens")
     p.add_argument("--max-seq-length", type=int, default=8192, help="longest prompt plus answer, in tokens")
     p.add_argument("--batch-size", type=int, default=4,
-                   help="requests generated together (1 = one at a time, the notebook's own path)")
+                   help="requests generated together (1 = one at a time); 16 fits an 80 GB GPU with "
+                        "2,500-token prompts and was about three times faster than 4")
     p.add_argument("--seed", type=int, default=3407, help="random seed for the sampling")
     p.add_argument("--limit", type=int, help="answer only the first N requests")
+    p.add_argument("--compile", action="store_true",
+                   help="leave PyTorch's compile step on (off by default: with it, Unsloth's generation failed "
+                        "for this model on torch 2.14.1; without it generation is slower but works)")
     p.add_argument("--greedy", action="store_true",
                    help="always pick the most likely token (default: Gemma's recommended sampling, "
                         "temperature 1.0, top_p 0.95, top_k 64, what a server applies when the app sends no temperature)")
@@ -47,6 +51,12 @@ def parse_args(argv=None):
 
 def main(argv=None):
     args = parse_args(argv)
+    if not args.compile:
+        # Before torch is imported. On a GPU run (unsloth 2026.12.6, torch
+        # 2.14.1) the compiled generation stopped with "cannot create weak
+        # reference to '_Gemma4KVSharedSafeProxy' object"; with the compile
+        # step off, the same run answered every request.
+        os.environ.setdefault("TORCHDYNAMO_DISABLE", "1")
     try:
         requests = C.read_requests(args.requests)
     except (C.DataError, OSError) as e:
