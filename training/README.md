@@ -142,6 +142,13 @@ one, use the held-out lines (their reference answers are ignored):
 cp -n /workspace/data/heldout.jsonl /workspace/data/eval-requests.jsonl
 ```
 
+If you were sent the set as one archive instead (for example `pilot-1-training-set.tar.gz`),
+upload that file to `workspace/data` the same way and unpack it there:
+
+```bash
+tar -xzf /workspace/data/pilot-1-training-set.tar.gz -C /workspace/data --strip-components=1
+```
+
 Check that they arrived:
 
 ```bash
