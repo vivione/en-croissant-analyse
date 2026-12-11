@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import type { ReviewResult } from "@/review/types";
 import { writeFileAtomic } from "../common";
 import type { CoachStops } from "./coachStage";
-import { type CompareConfig, chosenPlies } from "./config";
+import { type CompareConfig, chosenPlies, isReplay } from "./config";
 import type { AnalysedGame } from "./engineStage";
 import { paths, readCapabilities, readRequests, readRunFile, runLabels } from "./layout";
 import { aggregateRow, modelTotals, type Row, type SummaryDoc, summaryMarkdown } from "./metrics";
@@ -56,7 +56,8 @@ export function writeOutputs(
             rows.push(
                 aggregateRow({
                     label: model.label,
-                    model: model.model,
+                    model: isReplay(model) ? model.replay.answers : model.model,
+                    replay: isReplay(model),
                     language,
                     runs: games.map((game) => ({
                         game: game.name,

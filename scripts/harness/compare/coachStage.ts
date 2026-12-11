@@ -12,11 +12,20 @@ import type {
     ReviewResult,
 } from "@/review/types";
 import { datasetRecord, writeFileAtomic } from "../common";
-import { type CompareConfig, ConfigError, chosenPlies, type ModelConfig } from "./config";
+import {
+    type CompareConfig,
+    type CompareModel,
+    ConfigError,
+    chosenPlies,
+    isReplay,
+    type ModelConfig,
+    type ReplayModelConfig,
+} from "./config";
 import type { CostMeter } from "./cost";
 import type { AnalysedGame } from "./engineStage";
 import { paths, readJsonLines, readRunFile } from "./layout";
-import { chosenPlyProblem, fatalHalt, isComplete } from "./results";
+import { answeredRequests, createReplayProvider, readReplayAnswers } from "./replay";
+import { chosenPlyProblem, commentPlies, expectsSummary, fatalHalt, isComplete } from "./results";
 import type { Running } from "./running";
 import { instrumentedFetch, type RequestContext } from "./telemetry";
 
@@ -153,6 +162,42 @@ function countComments(
     return { done, failed };
 }
 
+/**
+ * The rounds of a replay model. Its answers are read from a file, so asking again gives the same
+ * failure: each comment is asked once per game run, and a failed one is not asked again in the
+ * next round. Rounds go on while comments are left, because the session stops after three
+ * failures in a row and skips the rest; those are asked in the next round.
+ */
+async function replayRounds(
+    session: ReviewSession,
+    chosen: number[] | null,
+    running: Running,
+): Promise<void> {
+    const wanted = chosen ?? commentPlies(session.snapshot());
+    const tried = new Set<number>();
+    let summaryTried = false;
+    let ask = wanted.filter((ply) => session.snapshot().coach[ply]?.status !== "done");
+    for (;;) {
+        await session.retryCoach(ask);
+        if (running.stopping) return;
+        const snapshot = session.snapshot();
+        for (const ply of ask) if (snapshot.coach[ply]?.status === "error") tried.add(ply);
+        if (snapshot.summary?.status === "error") summaryTried = true;
+        const next = wanted.filter(
+            (ply) => snapshot.coach[ply]?.status !== "done" && !tried.has(ply),
+        );
+        const summaryLeft =
+            chosen === null &&
+            expectsSummary(snapshot) &&
+            snapshot.summary?.status !== "done" &&
+            !summaryTried;
+        // `next` is part of `ask`: the same length means the round settled no comment (with
+        // nothing asked, the summary had its one round), and another would do the same.
+        if ((next.length === 0 && !summaryLeft) || next.length === ask.length) return;
+        ask = next;
+    }
+}
+
 function chosenText(chosen: readonly number[]): string {
     return `${chosen.length} chosen move${chosen.length === 1 ? "" : "s"}`;
 }
@@ -163,7 +208,7 @@ function chosenText(chosen: readonly number[]): string {
  */
 export async function runGame(
     ctx: GameRunContext,
-    model: ModelConfig,
+    model: CompareModel,
     provider: LlmProvider,
     language: string,
     analysed: AnalysedGame,
@@ -184,7 +229,9 @@ export async function runGame(
         console.log(`coach: ${name}: already complete${scope}`);
         return "continue";
     }
-    if (meter.reached) {
+    // A replay model costs nothing: the budget never stops it.
+    const replay = isReplay(model);
+    if (meter.reached && !replay) {
         ctx.stops.budget = true;
         console.log(`coach: ${model.label}: budget reached, no new game run is started`);
         return "stop";
@@ -204,7 +251,8 @@ export async function runGame(
     );
     running.sessions.add(session);
     try {
-        for (let round = 1; round <= MAX_ROUNDS; round++) {
+        if (replay) await replayRounds(session, chosen, running);
+        for (let round = 1; !replay && round <= MAX_ROUNDS; round++) {
             await session.retryCoach(chosen ?? undefined);
             const snapshot = session.snapshot();
             if (running.stopping || isComplete(snapshot, chosen) || meter.reached) break;
@@ -235,7 +283,8 @@ export async function runGame(
         chosen === null
             ? `${done} comments done, ${failed} failed`
             : `${done} of ${chosenText(chosen)} commented, ${failed} failed`;
-    console.log(`coach: ${name}: ${comments}; $${meter.total.toFixed(4)} spent so far`);
+    const spent = replay ? "answers read from a file" : `$${meter.total.toFixed(4)} spent so far`;
+    console.log(`coach: ${name}: ${comments}; ${spent}`);
     const fatal = fatalHalt(result);
     if (fatal !== null) {
         ctx.stops.fatal[model.label] = fatal;
@@ -244,7 +293,7 @@ export async function runGame(
         );
         return "stop";
     }
-    if (!isComplete(result, chosen) && meter.reached) {
+    if (!replay && !isComplete(result, chosen) && meter.reached) {
         ctx.stops.budget = true;
         console.log(
             `coach: ${model.label}: budget reached during ${name}, no new game run is started`,
@@ -255,7 +304,7 @@ export async function runGame(
 }
 
 export interface ModelProviderOptions {
-    config: Pick<CompareConfig, "out" | "baseURL" | "maxOutputTokens" | "temperature">;
+    config: Pick<CompareConfig, "out" | "maxOutputTokens" | "temperature"> & { baseURL: string };
     model: ModelConfig;
     apiKey: string;
     meter: CostMeter;
@@ -296,17 +345,33 @@ export function createModelProvider(options: ModelProviderOptions): LlmProvider 
     );
 }
 
+/** The provider of a replay model: its stored answers, and no network. */
+function replayProvider(model: ReplayModelConfig): LlmProvider {
+    const answers = readReplayAnswers(model.replay);
+    console.log(
+        `coach: ${model.label}: answers read from files; ${answeredRequests(answers)} of ${answers.idsByRequest.size} requests have a stored answer`,
+    );
+    return createReplayProvider(model.label, answers);
+}
+
 /** Every game run of one model, one after the other, with one provider instance. */
-async function runModel(ctx: CoachStageContext, model: ModelConfig): Promise<void> {
+async function runModel(ctx: CoachStageContext, model: CompareModel): Promise<void> {
     const { config } = ctx;
     let context: RequestContext = { game: "", language: "" };
-    const provider = createModelProvider({
-        config,
-        model,
-        apiKey: ctx.apiKey,
-        meter: ctx.meter,
-        context: () => context,
-    });
+    let provider: LlmProvider;
+    if (isReplay(model)) {
+        provider = replayProvider(model);
+    } else {
+        // The config check makes baseURL required as soon as one model is asked through it.
+        if (config.baseURL === undefined) throw new ConfigError("baseURL: Required");
+        provider = createModelProvider({
+            config: { ...config, baseURL: config.baseURL },
+            model,
+            apiKey: ctx.apiKey,
+            meter: ctx.meter,
+            context: () => context,
+        });
+    }
     for (const language of config.languages) {
         for (const analysed of ctx.games) {
             if (ctx.running.stopping) return;

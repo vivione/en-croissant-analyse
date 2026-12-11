@@ -90,7 +90,8 @@ test("extraBody may carry other fields", () => {
             },
         ],
     };
-    expect(parseConfig(raw).models[0].extraBody).toEqual({
+    const model = parseConfig(raw).models[0];
+    expect("extraBody" in model ? model.extraBody : null).toEqual({
         provider: { only: ["p"] },
         reasoning: { enabled: false },
     });
@@ -224,4 +225,61 @@ test("plies: every key names a game of the config; the lists come out sorted", (
     // Without the field nothing is chosen.
     writeFileSync(join(dir, "c.json"), JSON.stringify(valid()));
     expect(loadConfig(join(dir, "c.json")).plies).toEqual({});
+});
+
+test("replay: a model given by stored answers parses; with only such models no baseURL is needed", () => {
+    const replay = { label: "tuned", replay: { requests: "r.jsonl", answers: "a.jsonl" } };
+    const raw = valid();
+    delete raw.baseURL;
+    raw.models = [replay];
+    const config = parseConfig(raw);
+    expect(config.baseURL).toBeUndefined();
+    expect(config.models).toEqual([replay]);
+    // Next to a live model, baseURL is required again.
+    raw.models = [replay, { label: "live", model: "vendor/m" }];
+    expect(errorOf(raw)).toMatch(/^Invalid comparison config \(the config\): baseURL: Required/);
+});
+
+test("replay: model, extraBody or prices cannot go with it, and both files are named", () => {
+    const replay = { requests: "r.jsonl", answers: "a.jsonl" };
+    expect(errorOf({ ...valid(), models: [{ label: "t", model: "m", replay }] })).toMatch(
+        /models\.0\.model: cannot be set with "replay"/,
+    );
+    for (const [field, value] of [
+        ["extraBody", { reasoning: { enabled: false } }],
+        ["inputPrice", 1],
+        ["outputPrice", 1],
+    ] as const) {
+        expect(errorOf({ ...valid(), models: [{ label: "t", replay, [field]: value }] })).toMatch(
+            new RegExp(`models\\.0\\.${field}: cannot be set with "replay"`),
+        );
+    }
+    expect(
+        errorOf({ ...valid(), models: [{ label: "t", replay: { requests: "r.jsonl" } }] }),
+    ).toMatch(/models\.0\.replay\.answers: Required/);
+    expect(errorOf({ ...valid(), models: [{ label: "T", replay }] })).toMatch(/models\.0\.label/);
+});
+
+test("replay: the files are resolved against the config's folder and must exist", () => {
+    dir = mkdtempSync(join(tmpdir(), "compare-config-"));
+    mkdirSync(join(dir, "games"));
+    writeFileSync(join(dir, "games", "a.pgn"), "1. e4 *");
+    writeFileSync(join(dir, "r.jsonl"), "");
+    writeFileSync(join(dir, "a.jsonl"), "");
+    const raw = {
+        games: ["games/"],
+        languages: ["English"],
+        out: "out",
+        models: [{ label: "tuned", replay: { requests: "r.jsonl", answers: "a.jsonl" } }],
+    };
+    writeFileSync(join(dir, "c.json"), JSON.stringify(raw));
+    const config = loadConfig(join(dir, "c.json"));
+    expect(config.models[0]).toEqual({
+        label: "tuned",
+        replay: { requests: join(dir, "r.jsonl"), answers: join(dir, "a.jsonl") },
+    });
+    rmSync(join(dir, "a.jsonl"));
+    expect(() => loadConfig(join(dir as string, "c.json"))).toThrow(
+        new ConfigError(`models.0.replay.answers: ${join(dir, "a.jsonl")} is not a file`),
+    );
 });

@@ -75,11 +75,16 @@ export function readRunFile(path: string, engine: ReviewResult): RunFile {
     return matchesEngine(value, engine) ? { state: "ok", result: value } : { state: "stale" };
 }
 
-/** The lines of a JSONL file that parse; a torn last line (a crash mid-write) is skipped. */
+/**
+ * The lines of a JSONL file that parse; a torn last line (a crash mid-write) is skipped. A byte
+ * order mark at the start (some Windows editors write one) is not part of the first line.
+ */
 export function readJsonLines(path: string): unknown[] {
     if (!existsSync(path)) return [];
     const values: unknown[] = [];
-    for (const line of readFileSync(path, "utf8").split("\n")) {
+    for (const line of readFileSync(path, "utf8")
+        .replace(/^\uFEFF/, "")
+        .split("\n")) {
         if (line.trim() === "") continue;
         try {
             values.push(JSON.parse(line));

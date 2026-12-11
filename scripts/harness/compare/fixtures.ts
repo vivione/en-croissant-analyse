@@ -1,13 +1,19 @@
 import { INITIAL_FEN } from "chessops/fen";
-import { buildReviewGame } from "@/review/game";
+import { makeUci } from "chessops/util";
+import { defaultReviewOptions } from "@/review/constants";
+import { buildReviewGame, legalMoves, parsePosition, positionFen } from "@/review/game";
+import { ReviewSession } from "@/review/session";
 import type {
     CoachComment,
     CoachEntry,
+    EngineLine,
     MoveClass,
     MoveReview,
+    ReviewEngine,
     ReviewResult,
     SummaryEntry,
 } from "@/review/types";
+import type { AnalysedGame } from "./engineStage";
 
 // Small hand-made review results for the unit tests of the comparison.
 
@@ -142,4 +148,38 @@ export function withCoach(
     const coach = [...engine.coach];
     for (const entry of entries) coach[entry.ply] = entry;
     return { ...engine, coach, summary };
+}
+
+/**
+ * A real engine pass (positions, grades) over the 8-ply game, with a fake engine that finds the
+ * played move best at an even score: what the coach stage needs to build its requests.
+ */
+export async function analysedGame(name = "fixture"): Promise<AnalysedGame> {
+    const game = buildReviewGame(INITIAL_FEN, SANS, {
+        white: "Alice Player",
+        black: "Bob Player",
+        result: "1-0",
+    });
+    const engine: ReviewEngine = {
+        analyze: async (queries, options) =>
+            queries.map((query, index) => {
+                const at = query.moves.length;
+                const next =
+                    at < game.plies.length
+                        ? game.plies[at].uci
+                        : makeUci(legalMoves(parsePosition(positionFen(game, at)))[0]);
+                const lines: EngineLine[] = [
+                    { multipv: 1, depth: 12, score: { type: "cp", value: 0 }, uci: [next] },
+                ];
+                options.onResult?.(index, lines);
+                return lines;
+            }),
+    };
+    const base = defaultReviewOptions();
+    const session = new ReviewSession(
+        game,
+        { engine, book: null, llm: null },
+        { ...base, coach: { ...base.coach, enabled: false } },
+    );
+    return { name, game, engine: await session.start() };
 }

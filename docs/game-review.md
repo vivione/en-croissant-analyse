@@ -612,26 +612,27 @@ it: relative paths in the file are read from the file's own folder.
 
 The models are reached through one OpenAI-compatible endpoint (`baseURL`). A gateway, a service
 that forwards requests to many models behind one address, lets you compare models from different
-vendors this way.
+vendors this way. A model that is not served anywhere can be given by its stored answers instead:
+see [Comparing a model that is not served yet](#comparing-a-model-that-is-not-served-yet).
 
-| Field              | Default   | Meaning                                                                                                                                                                                       |
-| ------------------ | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `baseURL`          | required  | OpenAI-compatible endpoint used for every model                                                                                                                                               |
-| `apiKeyEnv`        | none      | Name of the environment variable that holds the key. When it is not set or the variable is empty, the placeholder `proxy-injected` is sent (for a proxy that adds the key itself)             |
-| `games`            | required  | PGN files (the first game of each) and folders (every `.pgn` file in them). Output files are named after the PGN file, so two games cannot share a file name                                  |
-| `languages`        | required  | Languages the comments are written in, e.g. `["English", "French"]`. Each one names a folder, so it may hold only letters, spaces, parentheses and `-`                                        |
-| `depth`            | `16`      | Depth of the engine pass                                                                                                                                                                      |
-| `threads`          | `1`       | Engine threads                                                                                                                                                                                |
-| `hash`             | `128`     | Engine hash in MB                                                                                                                                                                             |
-| `perspective`      | `both`    | `white`, `black` or `both`, as in the app                                                                                                                                                     |
-| `out`              | required  | Folder for everything the comparison writes                                                                                                                                                   |
-| `requestsInFlight` | `4`       | Coach requests at the same time, per model                                                                                                                                                    |
-| `maxOutputTokens`  | `1500`    | Cap on the length of each answer, in tokens                                                                                                                                                   |
-| `temperature`      | `null`    | Sampling temperature; `null` sends none                                                                                                                                                       |
-| `budget`           | `null`    | Spending cap in dollars; `null` for none. See below                                                                                                                                           |
-| `sheet`            | see right | `movesPerGame` (default `12`): how many moves of each game the reading sheet shows; `blind` (default `true`): hide which model wrote which comment                                            |
-| `models`           | required  | The models, at least one. Each has a `label` (lowercase letters, digits, `.`, `_`, `-`; used in file names; unique), a `model` id, and optionally `extraBody`, `inputPrice` and `outputPrice` |
-| `plies`            | none      | Comment only chosen moves of some games: game name to a list of ply numbers. See [Commenting only chosen moves](#commenting-only-chosen-moves)                                                |
+| Field              | Default   | Meaning                                                                                                                                                                                                                                                                                                                          |
+| ------------------ | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `baseURL`          | see right | OpenAI-compatible endpoint used for every model with a `model` id. Required, unless every model is a replay model                                                                                                                                                                                                                |
+| `apiKeyEnv`        | none      | Name of the environment variable that holds the key. When it is not set or the variable is empty, the placeholder `proxy-injected` is sent (for a proxy that adds the key itself)                                                                                                                                                |
+| `games`            | required  | PGN files (the first game of each) and folders (every `.pgn` file in them). Output files are named after the PGN file, so two games cannot share a file name                                                                                                                                                                     |
+| `languages`        | required  | Languages the comments are written in, e.g. `["English", "French"]`. Each one names a folder, so it may hold only letters, spaces, parentheses and `-`                                                                                                                                                                           |
+| `depth`            | `16`      | Depth of the engine pass                                                                                                                                                                                                                                                                                                         |
+| `threads`          | `1`       | Engine threads                                                                                                                                                                                                                                                                                                                   |
+| `hash`             | `128`     | Engine hash in MB                                                                                                                                                                                                                                                                                                                |
+| `perspective`      | `both`    | `white`, `black` or `both`, as in the app                                                                                                                                                                                                                                                                                        |
+| `out`              | required  | Folder for everything the comparison writes                                                                                                                                                                                                                                                                                      |
+| `requestsInFlight` | `4`       | Coach requests at the same time, per model                                                                                                                                                                                                                                                                                       |
+| `maxOutputTokens`  | `1500`    | Cap on the length of each answer, in tokens                                                                                                                                                                                                                                                                                      |
+| `temperature`      | `null`    | Sampling temperature; `null` sends none                                                                                                                                                                                                                                                                                          |
+| `budget`           | `null`    | Spending cap in dollars; `null` for none. See below                                                                                                                                                                                                                                                                              |
+| `sheet`            | see right | `movesPerGame` (default `12`): how many moves of each game the reading sheet shows; `blind` (default `true`): hide which model wrote which comment                                                                                                                                                                               |
+| `models`           | required  | The models, at least one. Each has a `label` (lowercase letters, digits, `.`, `_`, `-`; used in file names; unique), then either a `model` id with optional `extraBody`, `inputPrice` and `outputPrice`, or `replay` (stored answers, see [Comparing a model that is not served yet](#comparing-a-model-that-is-not-served-yet)) |
+| `plies`            | none      | Comment only chosen moves of some games: game name to a list of ply numbers. See [Commenting only chosen moves](#commenting-only-chosen-moves)                                                                                                                                                                                   |
 
 `extraBody` is an object whose fields are added to the top level of every chat request for that
 model. It cannot hold `model`, `messages`, `response_format`, `tools`, `tool_choice`, `max_tokens`
@@ -663,7 +664,8 @@ first field it rejects.
    failures) it asks again for those only, up to three rounds in all, 5 seconds apart. An error
    that a new round cannot fix (the key is refused, the account has no credit, the model id is
    unknown, the request is rejected as malformed) stops that model: its remaining game runs are
-   not started, and `summary.md` says why.
+   not started, and `summary.md` says why. A replay model (stored answers, see below) asks each
+   comment once per game run instead: asking again would give the same answer.
 3. The outputs are written at the end, also when the budget stopped the run.
 
 #### Commenting only chosen moves
@@ -779,6 +781,71 @@ With `blind` on, the cards are labelled Model A, Model B, and so on, and the ord
 move to move (it is shuffled with a seed made from the game and the move, so the same sheet comes
 out every time). Judge the comments before you open `sheet-key.json`, which says which letter was
 which model for each move. With `blind` off the cards carry the model labels.
+
+#### Comparing a model that is not served yet
+
+A model you have just fine-tuned is not served anywhere yet. `training/generate.py` writes its
+answers to a file instead (see step 6 of `training/README.md`). The comparison can read those
+answers and put them through the same path as a live model: the app reads and checks each answer,
+and the result files, `dataset.jsonl`, `summary.md`, `summary.json` and the reading sheet are
+written as for any model. So the tuned model can be compared with others before it is served.
+
+Give the model `replay` instead of `model`:
+
+```json
+{
+  "label": "tuned",
+  "replay": { "requests": "eval-requests.jsonl", "answers": "answers-tuned.jsonl" }
+}
+```
+
+- `requests` is a JSONL file. Each line has a string `id` and `messages`; the first user message
+  is the request text (the dossier). `eval-requests.jsonl` of the training kit has this shape, and
+  so has any `dataset.jsonl` or `train.jsonl` of this repository. Other fields are ignored.
+- `answers` is a JSONL file. Each line has the same `id` and a string `answer`: the model's raw
+  text, as `generate.py` writes it. An optional `"finished": false` (written by `generate.py` when
+  the answer hit `--max-new-tokens`) marks an answer cut off at the length limit. Other fields are
+  ignored. When an id appears twice, the last line wins. When the same request text appears under
+  two ids, the answer of either is used (the later line of the answers file if both have one).
+
+Both paths are read from the config file's folder, like `games`, and both files must exist. A
+replay model cannot have `model`, `extraBody`, `inputPrice` or `outputPrice`. A config whose
+models are all replay models needs no `baseURL`. Replay and live models can sit side by side.
+
+For each request the coach is about to send, the comparison looks for a line of the requests file
+whose user message is exactly the same text, and returns the stored answer for its id. Nothing is
+sent over the network. What this measures, and what it does not:
+
+- The comments: the app reads each answer and checks its moves as it does for a live model. An
+  alternative that is not an engine candidate is dropped, and moves nothing backs are counted.
+- No response time and no cost: `summary.md` says "answers read from a file" in those places. No
+  `requests.jsonl` is written for the model, and the budget ignores it.
+- One answer per request: when the coach would ask again (an answer it cannot read, or one that
+  names a move nothing backs), it gets the same stored answer. So there is no correction turn, and
+  each comment is scored as it was written.
+- An answer marked `"finished": false` is read as a live answer cut off at the length limit: the
+  app does not accept it as plain prose, so such a comment usually fails. Answers without that
+  field are taken as complete. The comparison's `maxOutputTokens` does not apply to stored
+  answers: the limit was the one `generate.py` used.
+- The request text must match exactly. The dossier holds the engine's figures, so the comparison
+  must use the same games and the same engine settings (`depth`, `threads`, `hash`, and the same
+  Stockfish) as the run that built the requests file, besides the same dossier version, language
+  and reader (`perspective`). Use `threads` 1 on both sides: with more threads the engine's
+  figures change from run to run. When no stored answer exists, that comment fails with a message
+  that says so, and `summary.md` counts it as failed. The other comments go on. A failed comment
+  is looked up again when you run the comparison again, so answers added to the file are picked
+  up.
+
+The comparison builds requests in every language of `languages`, for every game, for the reader
+set by `perspective`. Limit `games`, `languages`, `plies` and `perspective` to what the requests
+file holds. When a request set mixes languages or readers, run one comparison per language and
+reader. Game summaries are requested too unless `plies` lists the game. A summary request lists,
+next to each key moment, the headline of the comment written in the same run. Those headlines are
+the replayed model's own, so they differ from the ones in a requests file made by another model.
+A summary request is therefore matched with those notes left out: everything else (the game, the
+engine's figures, the language and the reader) must still be the same. The stored summary was
+written from the headlines of the requests file, not from the ones of this run. With no stored
+summary answer the summary fails like any other request, and the game does not count as finished.
 
 #### Limits
 

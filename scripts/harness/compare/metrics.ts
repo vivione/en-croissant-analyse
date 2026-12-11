@@ -14,7 +14,10 @@ export interface PlannedRun {
 
 export interface RowInput {
     label: string;
+    /** The model id, or for a replay model the answers file. */
     model: string;
+    /** The answers are read from a file: no request, latency or cost. */
+    replay?: boolean;
     language: string;
     runs: PlannedRun[];
     /** The model's requests in this language. */
@@ -25,6 +28,8 @@ export interface RowInput {
 export interface Row {
     label: string;
     model: string;
+    /** The answers are read from a file: no request, latency or cost. */
+    replay: boolean;
     language: string;
     runsPlanned: number;
     runsFinished: number;
@@ -89,6 +94,7 @@ export function aggregateRow(input: RowInput): Row {
     const row: Row = {
         label: input.label,
         model: input.model,
+        replay: input.replay ?? false,
         language: input.language,
         runsPlanned: input.runs.length,
         runsFinished: 0,
@@ -197,6 +203,7 @@ export function aggregateRow(input: RowInput): Row {
 export interface ModelTotal {
     label: string;
     model: string;
+    replay: boolean;
     runsPlanned: number;
     runsFinished: number;
     commentsDone: number;
@@ -224,6 +231,7 @@ export function modelTotals(
             total = {
                 label: row.label,
                 model: row.model,
+                replay: row.replay,
                 runsPlanned: 0,
                 runsFinished: 0,
                 commentsDone: 0,
@@ -292,12 +300,45 @@ function cell(text: string): string {
     return text.replace(/\|/g, "\\|").replace(/\n/g, " ");
 }
 
+/** What a replay model has in place of requests, latency and cost. */
+const FROM_FILE = "answers read from a file";
+
+/** The lines of a replay model about its requests: it made none. */
+function replayLines(): string[] {
+    return [
+        `- Extra requests to correct an answer: none, ${FROM_FILE} (one answer per request, so no correction turn)`,
+        `- Answers cut off at the length limit: not counted, ${FROM_FILE} (an answer marked "finished": false is read as cut off)`,
+        `- Average answer length: not known, ${FROM_FILE}`,
+        `- Thinking tokens: not known, ${FROM_FILE}`,
+        `- Response time: none, ${FROM_FILE}`,
+        `- Failed requests by HTTP status: none, ${FROM_FILE}`,
+        `- Answer format the server accepted: none, ${FROM_FILE}`,
+        `- Cost: none, ${FROM_FILE}`,
+        `- Served by: ${FROM_FILE}`,
+    ];
+}
+
+/** The lines of a live model about its requests. */
+function requestLines(row: Row): string[] {
+    return [
+        `- Extra requests to correct an answer: ${row.extraTurns}`,
+        `- Answers cut off at the length limit: ${row.cappedRequests}`,
+        `- Average answer length: ${row.meanOutputTokens === null ? "n/a" : `${Math.round(row.meanOutputTokens)} tokens`}`,
+        `- Thinking tokens: ${row.reasoningTokens}${row.reasoningTokens > 0 ? " (WARNING: the model spent tokens thinking; check that reasoning is turned off if you meant it to be)" : ""}`,
+        `- Response time: median ${ms(row.latencyMedianMs)}, 90% of requests within ${ms(row.latencyP90Ms)} (${row.requests} requests)`,
+        `- Failed requests by HTTP status: ${counts(row.httpErrors)}`,
+        `- Answer format the server accepted: ${row.format ?? "unknown"}`,
+        `- Cost: ${costText(row.cost, row.unpricedRequests)} in all, ${row.costPerRun === null || row.unpricedRequests > 0 ? "n/a" : money(row.costPerRun)} per finished game${row.costUnfinished > 0 ? ` (${money(row.costUnfinished)} of the total went to games that are not finished)` : ""}${row.unpricedRequests > 0 ? ` (${row.unpricedRequests} requests had no reported cost and no price in the config)` : ""}`,
+        `- Served by: ${counts(row.providers)}`,
+    ];
+}
+
 function rowSection(row: Row): string[] {
     const failed = Object.values(row.commentsFailed).reduce((a, b) => a + b, 0);
     const lines = [
         `### ${row.label} in ${row.language}`,
         "",
-        `Model \`${row.model}\`.`,
+        row.replay ? `Answers read from \`${row.model}\`.` : `Model \`${row.model}\`.`,
         "",
         `- Games finished: ${row.runsFinished} of ${row.runsPlanned}`,
         `- Comments written: ${row.commentsDone} of ${row.commentsPlanned}; failed: ${failed}${failed > 0 ? ` (${counts(row.commentsFailed)})` : ""}; missing: ${row.commentsMissing}`,
@@ -308,15 +349,7 @@ function rowSection(row: Row): string[] {
               ]
             : []),
         `- Comments that name a move nothing backs: ${row.withUnverified} (${row.unverifiedMoves} such moves in all)`,
-        `- Extra requests to correct an answer: ${row.extraTurns}`,
-        `- Answers cut off at the length limit: ${row.cappedRequests}`,
-        `- Average answer length: ${row.meanOutputTokens === null ? "n/a" : `${Math.round(row.meanOutputTokens)} tokens`}`,
-        `- Thinking tokens: ${row.reasoningTokens}${row.reasoningTokens > 0 ? " (WARNING: the model spent tokens thinking; check that reasoning is turned off if you meant it to be)" : ""}`,
-        `- Response time: median ${ms(row.latencyMedianMs)}, 90% of requests within ${ms(row.latencyP90Ms)} (${row.requests} requests)`,
-        `- Failed requests by HTTP status: ${counts(row.httpErrors)}`,
-        `- Answer format the server accepted: ${row.format ?? "unknown"}`,
-        `- Cost: ${costText(row.cost, row.unpricedRequests)} in all, ${row.costPerRun === null || row.unpricedRequests > 0 ? "n/a" : money(row.costPerRun)} per finished game${row.costUnfinished > 0 ? ` (${money(row.costUnfinished)} of the total went to games that are not finished)` : ""}${row.unpricedRequests > 0 ? ` (${row.unpricedRequests} requests had no reported cost and no price in the config)` : ""}`,
-        `- Served by: ${counts(row.providers)}`,
+        ...(row.replay ? replayLines() : requestLines(row)),
         "",
     ];
     return lines;
@@ -366,8 +399,16 @@ export function summaryMarkdown(doc: SummaryDoc): string {
     );
     out.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     for (const total of doc.totals) {
+        const [extra, thinking, time, cost] = total.replay
+            ? ["n/a", "n/a", FROM_FILE, FROM_FILE]
+            : [
+                  String(total.extraTurns),
+                  String(total.reasoningTokens),
+                  ms(total.latencyMedianMs),
+                  costText(total.cost, total.unpricedRequests),
+              ];
         out.push(
-            `| ${cell(total.label)} | ${total.runsFinished}/${total.runsPlanned} | ${total.commentsDone} | ${total.commentsFailed} | ${total.commentsMissing} | ${total.withUnverified} | ${total.extraTurns} | ${total.reasoningTokens} | ${ms(total.latencyMedianMs)} | ${costText(total.cost, total.unpricedRequests)} |`,
+            `| ${cell(total.label)} | ${total.runsFinished}/${total.runsPlanned} | ${total.commentsDone} | ${total.commentsFailed} | ${total.commentsMissing} | ${total.withUnverified} | ${extra} | ${thinking} | ${time} | ${cost} |`,
         );
     }
     out.push("");

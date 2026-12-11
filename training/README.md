@@ -400,6 +400,8 @@ Next: the two answer files are shuffled and judged blind (the judge does not kno
 which answer). The judge reads the `answerJson` field, not the raw text, so that markdown fences or
 a sentence around the JSON do not give away which model wrote it. Serving the model in the app comes after the pilot: vLLM, a common server, has an
 open bug where Gemma 4 adapters load but have no effect, so the kit does not serve through it yet.
+Until then, the answer files can also go through the model comparison of the repository, next to
+other models: see [Comparing a model that is not served yet](../docs/game-review.md#comparing-a-model-that-is-not-served-yet).
 
 If something goes wrong:
 

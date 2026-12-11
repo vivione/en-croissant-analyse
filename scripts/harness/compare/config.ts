@@ -24,11 +24,13 @@ export const LABEL_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
 /** A language names a folder under `out`: letters, spaces, parentheses and hyphens only. */
 export const LANGUAGE_PATTERN = /^\p{L}[\p{L}\p{M} ()-]*$/u;
 
+const labelSchema = z
+    .string()
+    .regex(LABEL_PATTERN, "must be lowercase letters, digits, '.', '_' or '-'");
+
 export const modelSchema = z
     .object({
-        label: z
-            .string()
-            .regex(LABEL_PATTERN, "must be lowercase letters, digits, '.', '_' or '-'"),
+        label: labelSchema,
         model: z.string().min(1),
         extraBody: z
             .record(z.unknown())
@@ -50,6 +52,52 @@ export const modelSchema = z
     })
     .strict();
 
+/** A model given by its stored answers instead of an endpoint (see `./replay`). */
+const replayModelSchema = z
+    .object({
+        label: labelSchema,
+        replay: z
+            .object({
+                /** JSONL: `id` and `messages`, whose user message is the request text. */
+                requests: z.string().min(1),
+                /** JSONL: `id` and `answer`, the model's raw text (as training/generate.py writes it). */
+                answers: z.string().min(1),
+            })
+            .strict(),
+    })
+    .strict();
+
+/** Fields of a live model that mean nothing for stored answers: no request is sent. */
+const LIVE_ONLY_FIELDS = ["model", "extraBody", "inputPrice", "outputPrice"] as const;
+
+/**
+ * A model of the comparison: asked through `baseURL` (`model`), or read from files (`replay`).
+ * The entry is checked against the one schema it means, so that an error names its own field.
+ */
+const compareModelSchema = z.unknown().transform((raw, ctx): CompareModel => {
+    const isReplay = typeof raw === "object" && raw !== null && Object.hasOwn(raw, "replay");
+    if (isReplay) {
+        const field = LIVE_ONLY_FIELDS.find((name) => Object.hasOwn(raw, name));
+        if (field !== undefined) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: [field],
+                message:
+                    field === "model"
+                        ? 'cannot be set with "replay": a model is asked through baseURL ("model") or read from files ("replay"), not both'
+                        : 'cannot be set with "replay": its answers are read from files, so no request is sent or billed',
+            });
+            return z.NEVER;
+        }
+    }
+    const parsed = (isReplay ? replayModelSchema : modelSchema).safeParse(raw);
+    if (!parsed.success) {
+        for (const issue of parsed.error.issues) ctx.addIssue(issue);
+        return z.NEVER;
+    }
+    return parsed.data;
+});
+
 /** Ply numbers chosen in one game: 1 is White's first move, 2 Black's reply, and so on. */
 const pliesSchema = z
     .array(z.number().int().min(1))
@@ -70,7 +118,8 @@ const pliesSchema = z
 
 const configSchema = z
     .object({
-        baseURL: z.string().url(),
+        /** Required when at least one model is asked through it (not only replays). */
+        baseURL: z.string().url().optional(),
         apiKeyEnv: z.string().min(1).optional(),
         games: z.array(z.string().min(1)).nonempty(),
         languages: z
@@ -100,7 +149,7 @@ const configSchema = z
             })
             .strict()
             .default({}),
-        models: z.array(modelSchema).nonempty(),
+        models: z.array(compareModelSchema).nonempty(),
         /** Game name -> the only plies commented in that game. Unlisted games are commented in full. */
         plies: z
             .unknown()
@@ -119,6 +168,14 @@ const configSchema = z
     })
     .strict()
     .superRefine((config, ctx) => {
+        if (config.baseURL === undefined && config.models.some((model) => !isReplay(model))) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ["baseURL"],
+                message:
+                    'Required: a model with "model" is asked through it (only a config whose models are all "replay" needs none)',
+            });
+        }
         const seen = new Set<string>();
         config.models.forEach((model, index) => {
             if (seen.has(model.label)) {
@@ -144,7 +201,15 @@ const configSchema = z
     });
 
 type ParsedConfig = z.infer<typeof configSchema>;
+/** A model asked through the endpoint. */
 export type ModelConfig = z.infer<typeof modelSchema>;
+/** A model whose answers are read from files; the paths are absolute once loaded. */
+export type ReplayModelConfig = z.infer<typeof replayModelSchema>;
+export type CompareModel = ModelConfig | ReplayModelConfig;
+
+export function isReplay(model: CompareModel): model is ReplayModelConfig {
+    return "replay" in model;
+}
 
 export interface GameFile {
     /** File name without extension; names the output files. */
@@ -153,7 +218,7 @@ export interface GameFile {
 }
 
 export interface CompareConfig extends Omit<ParsedConfig, "games" | "out" | "models" | "plies"> {
-    models: ModelConfig[];
+    models: CompareModel[];
     games: GameFile[];
     /** Absolute. */
     out: string;
@@ -246,6 +311,22 @@ export function resolvePlies(
     return sorted;
 }
 
+/** Resolves the files of replay models against `base`; each must exist. */
+export function resolveReplays(models: CompareModel[], base: string): CompareModel[] {
+    return models.map((model, index) => {
+        if (!isReplay(model)) return model;
+        const replay = { ...model.replay };
+        for (const key of ["requests", "answers"] as const) {
+            const path = resolve(base, replay[key]);
+            if (!existsSync(path) || statSync(path).isDirectory()) {
+                throw new ConfigError(`models.${index}.replay.${key}: ${path} is not a file`);
+            }
+            replay[key] = path;
+        }
+        return { ...model, replay };
+    });
+}
+
 /** Reads, validates and resolves a config file. Relative paths are against its folder. */
 export function loadConfig(path: string): CompareConfig {
     const file = resolve(path);
@@ -261,7 +342,7 @@ export function loadConfig(path: string): CompareConfig {
     const games = expandGames(parsed.games, base);
     return {
         ...parsed,
-        models: parsed.models,
+        models: resolveReplays(parsed.models, base),
         games,
         out: resolve(base, parsed.out),
         plies: resolvePlies(parsed.plies, games, file),
