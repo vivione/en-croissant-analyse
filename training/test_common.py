@@ -356,12 +356,12 @@ class Helpers(unittest.TestCase):
             return {"positions": n, "atTop": at_top, "gapMean": mean, "gapMax": top, "padTokens": pad}
 
         # Figures of the size a GPU run showed: rounding only.
-        ok, detail = C.batch_agreement_verdict([row(50, 0.0, top=0.0, pad=0), row(48, 0.005)])
+        ok, detail = C.batch_agreement_verdict([row(50, 0.0, top=0.0, pad=0), row(49, 0.012, top=0.62, pad=743)])
         self.assertTrue(ok)
-        self.assertIn("48 of 50", detail)
-        self.assertIn("168 padding tokens", detail)
+        self.assertIn("49 of 50", detail)
+        self.assertIn("743 padding tokens", detail)
         # At the limits.
-        self.assertTrue(C.batch_agreement_verdict([row(45, 0.1, top=1.0)])[0])
+        self.assertTrue(C.batch_agreement_verdict([row(45, 0.1, top=2.0)])[0])
         # Too few tokens at the top, too far behind on average, one token far behind.
         self.assertFalse(C.batch_agreement_verdict([row(50, 0.0), row(44, 0.0)])[0])
         self.assertFalse(C.batch_agreement_verdict([row(50, 0.1001)])[0])

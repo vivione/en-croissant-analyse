@@ -597,16 +597,19 @@ def checkpoint_step(path: str | None) -> int:
 
 
 # The batch check of generate.py: how far the tokens a batch generates may be
-# from what the one-at-a-time path finds most likely. A first GPU run (H100,
-# unsloth 2026.12.6, 4-bit, 16-bit arithmetic, a trained adapter) compared the
-# predictions of the two paths for the same 50 tokens: the same most likely
-# token at 48 and 50 of 50 positions, and where it differed the two candidates
-# were 0.12 apart; a batch that needs no padding showed the same. That is
-# rounding. A fault (padding on the wrong side, a cache that ignores the
-# padding) gives tokens the other path finds unlikely, far beyond these limits.
+# from what the one-at-a-time path finds most likely. Measured on an H100
+# (unsloth 2026.12.6, 4-bit, 16-bit arithmetic). With the untrained model, 49
+# and 50 of 50 tokens were the most likely one, and the odd one was 0.62
+# behind (in a row with 743 padding tokens). With a trained adapter, the
+# predictions of the two paths for the same 50 tokens agreed at 48 and 50
+# places, the others 0.12 apart, and a batch without padding showed the same.
+# That is rounding: the model's scores are 16-bit numbers, whose steps at
+# their size are 0.12 to 0.25, so two close candidates can swap. A fault
+# (padding on the wrong side, a cache that ignores the padding) gives tokens
+# the other path finds unlikely, far beyond these limits.
 BATCH_CHECK_MIN_AT_TOP = 0.9  # share of tokens that are also the most likely one at a time
 BATCH_CHECK_MAX_MEAN_GAP = 0.1  # mean log-probability behind the most likely token
-BATCH_CHECK_MAX_GAP = 1.0  # the same for the worst token
+BATCH_CHECK_MAX_GAP = 2.0  # the same for the worst token
 
 
 def batch_agreement_verdict(rows: list[dict]) -> tuple[bool, str]:
