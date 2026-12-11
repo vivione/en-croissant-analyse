@@ -329,6 +329,21 @@ balance reaches $0, Runpod stops the pod and then deletes it with all your files
 nohup sh -c 'python3 -u training/train.py --train /workspace/data/train.jsonl --heldout /workspace/data/heldout.jsonl --out /workspace/out/pilot-1 && python3 -u training/generate.py --requests /workspace/data/eval-requests.jsonl --adapter /workspace/out/pilot-1/adapter --out /workspace/out/pilot-1/answers-tuned.jsonl --batch-size 16 && python3 -u training/generate.py --requests /workspace/data/eval-requests.jsonl --out /workspace/out/pilot-1/answers-base.jsonl --batch-size 16' > /workspace/out/pilot-1/all.log 2>&1 &
 ```
 
+**Optional: let the pod stop itself.** The same command with one addition at the end: when the
+work is over, finished or failed, it tells Runpod to stop the pod, so that an idle GPU does not
+bill until morning (`runpodctl` is Runpod's command-line tool, already on the machine, and
+`$RUNPOD_POD_ID` is the pod's own identifier, which the machine knows):
+
+```bash
+nohup sh -c '(python3 -u training/train.py --train /workspace/data/train.jsonl --heldout /workspace/data/heldout.jsonl --out /workspace/out/pilot-1 && python3 -u training/generate.py --requests /workspace/data/eval-requests.jsonl --adapter /workspace/out/pilot-1/adapter --out /workspace/out/pilot-1/answers-tuned.jsonl --batch-size 16 && python3 -u training/generate.py --requests /workspace/data/eval-requests.jsonl --out /workspace/out/pilot-1/answers-base.jsonl --batch-size 16); runpodctl stop pod "$RUNPOD_POD_ID"' > /workspace/out/pilot-1/all.log 2>&1 &
+```
+
+On the measured run this stopped the pod within half a minute (template "Runpod Pytorch 2.8.0",
+`runpodctl` 1.14.15; Runpod's newer documentation writes the command `runpodctl pod stop`, which
+that version did not know, so check `runpodctl --help` if yours differs). A stopped pod keeps
+`/workspace` and bills only the storage. To download the results you start the pod again; step 2
+says what can happen then.
+
 Follow it (press Ctrl+C to stop following; the training goes on). Use `all.log` in place of
 `train.log` if you started the overnight command:
 
