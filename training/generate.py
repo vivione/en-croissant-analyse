@@ -38,6 +38,8 @@ def parse_args(argv=None):
     p.add_argument("--batch-size", type=int, default=4,
                    help="requests generated together (1 = one at a time); 16 fits an 80 GB GPU with "
                         "2,500-token prompts and was about three times faster than 4")
+    p.add_argument("--no-batch-check", action="store_true",
+                   help="generate in batches without first comparing the batched path with the one-at-a-time path")
     p.add_argument("--seed", type=int, default=3407, help="random seed for the sampling")
     p.add_argument("--limit", type=int, help="answer only the first N requests")
     p.add_argument("--compile", action="store_true",
@@ -167,18 +169,17 @@ def check_template(tokenizer, first, saved_template):
 
 
 def batch_agrees(model, tokenizer, todo, content_list, stop_ids) -> bool:
-    """Greedy answers to the first two requests, batched and one at a time, start the same way.
+    """Does the batch path predict what the one-at-a-time path predicts, for the first two requests?
 
     The batch path (left padding, a plain tokenizer call) is not in the
-    notebook; this catches a batch path that runs but gives different text.
-    Small numerical differences can also make them differ; then the run
-    simply goes one at a time, which is slower but is the notebook's path.
+    notebook; this catches a batch path that runs but answers differently.
+    See common.batch_agreement for what is compared and why two greedy texts
+    are not.
     """
     pair = [(r["system"], r["user"]) for r in todo[:2]]
-    n = 50
-    batched = C.generate_batch(model, tokenizer, pair, content_list, n, True, stop_ids)
-    single = [C.generate_one(model, tokenizer, s, u, content_list, n, True, stop_ids) for s, u in pair]
-    return all(C.first_tokens_agree(b["raw"], o["raw"]) for b, o in zip(batched, single))
+    ok, detail = C.batch_agreement_verdict(C.batch_agreement(model, tokenizer, pair, content_list, 50, stop_ids))
+    print(f"Batch check, batched against one at a time: {detail}")
+    return ok
 
 
 def run(args, model, tokenizer, todo, model_label, saved_template):
@@ -196,18 +197,19 @@ def run(args, model, tokenizer, todo, model_label, saved_template):
             batch_size = 1
 
     stop_ids = C.stop_token_ids(tokenizer, model)
-    if batch_size > 1 and len(todo) >= 2:
+    if batch_size > 1 and len(todo) >= 2 and not args.no_batch_check:
         try:
             agrees = batch_agrees(model, tokenizer, todo, content_list, stop_ids)
         except Exception as e:  # noqa: BLE001
-            print(f"warning: the batch check failed ({type(e).__name__}: {str(e)[:200]})")
+            print(f"warning: the batch check itself failed ({type(e).__name__}: {str(e)[:200]})")
             agrees = False
             torch.cuda.empty_cache()
         if agrees:
-            print("Batch check: batched and single greedy answers start the same; generating in batches")
+            print("Batch check passed: the differences are rounding; generating in batches")
         else:
-            print("warning: batched and single greedy answers differ; generating one request at a time "
-                  "(the notebook's path; slower)")
+            print("warning: the batch check did not pass; generating one request at a time (the notebook's "
+                  "path, many times slower). Stop with Ctrl+C and report the lines above; "
+                  "--no-batch-check skips the check")
             batch_size = 1
     # Longest first: batches of similar length waste less padding, and a
     # memory problem shows up at the start rather than after an hour.

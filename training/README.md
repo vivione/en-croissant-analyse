@@ -355,8 +355,10 @@ Run `generate.py` twice on the same requests: once with the adapter (the trained
 without it (the untrained model, the control). Both use the same prompt, thinking off, and the
 sampling a server applies when the app sends no temperature. Each takes roughly 15 to 60 minutes
 for a few hundred requests (an estimate; it prints its speed as it goes). It generates 4 requests
-at a time after checking that this gives the same text as one at a time; otherwise it goes one at
-a time (`--batch-size 1`, the notebook's own path).
+at a time after checking, on two requests, that a batch predicts the same next words as one
+request at a time (it prints the figures as a `Batch check` line). If the check does not pass it
+goes one at a time, which is many times slower: stop it with Ctrl+C and report the lines it
+printed.
 
 The trained model:
 

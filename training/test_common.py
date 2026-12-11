@@ -351,10 +351,21 @@ class Helpers(unittest.TestCase):
         self.assertEqual(C.checkpoint_step("out/checkpoints/checkpoint-150"), 150)
         self.assertEqual(C.checkpoint_step(None), 0)
 
-    def test_first_tokens_agree(self):
-        self.assertTrue(C.first_tokens_agree("abc", "abc"))
-        self.assertFalse(C.first_tokens_agree("abc", "abd"))
-        self.assertTrue(C.first_tokens_agree("x" * 200 + "a", "x" * 200 + "b"))
+    def test_batch_agreement_verdict(self):
+        def row(same, mean, n=50, top=0.2):
+            return {"positions": n, "argmaxEqual": same, "top1Mean": mean, "top1Max": top}
+
+        # The figures of a GPU run with a trained adapter: rounding only.
+        ok, detail = C.batch_agreement_verdict([row(50, 0.006), row(48, 0.009)])
+        self.assertTrue(ok)
+        self.assertIn("48 of 50", detail)
+        # Too many different tokens, too far apart, an empty answer, nothing compared, not a number.
+        self.assertFalse(C.batch_agreement_verdict([row(50, 0.006), row(40, 0.009)])[0])
+        self.assertFalse(C.batch_agreement_verdict([row(50, 0.3)])[0])
+        self.assertFalse(C.batch_agreement_verdict([row(0, 0.0, n=0)])[0])
+        self.assertFalse(C.batch_agreement_verdict([])[0])
+        self.assertFalse(C.batch_agreement_verdict([row(50, float("nan"))])[0])
+        self.assertTrue(C.batch_agreement_verdict([row(45, 0.1)])[0])
 
     def test_warmup(self):
         self.assertEqual(C.warmup_steps_for(2000, 1, 8, 2, 0.05), (500, 25))

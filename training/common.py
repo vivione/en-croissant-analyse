@@ -596,9 +596,37 @@ def checkpoint_step(path: str | None) -> int:
     return int(m.group(1)) if m else 0
 
 
-def first_tokens_agree(a: str, b: str, chars: int = 200) -> bool:
-    """Do two greedy answers to the same request start the same way?"""
-    return a[:chars] == b[:chars]
+# The batch check of generate.py: limits on how far the batched path may be
+# from the one-at-a-time path. Measured on an H100 with a trained adapter
+# (unsloth 2026.12.6, 4-bit, 16-bit arithmetic): the same most likely token at
+# 48 to 50 of 50 positions, its log-probability 0.01 apart on average and 0.14
+# at most, and the same figures for a batch that needs no padding at all.
+BATCH_CHECK_MIN_SAME = 0.9  # share of positions with the same most likely token
+BATCH_CHECK_MAX_MEAN = 0.1  # mean difference of that token's log-probability
+
+
+def batch_agreement_verdict(rows: list[dict]) -> tuple[bool, str]:
+    """Is the batched path as good as the one-at-a-time path? (ok, the figures in words)
+
+    rows: one per compared request, from batch_agreement: positions,
+    argmaxEqual, top1Mean, top1Max.
+    """
+    if not rows:
+        return False, "nothing was compared"
+    ok, parts = True, []
+    for r in rows:
+        n = r["positions"]
+        if n <= 0:
+            ok = False
+            parts.append("an answer with no tokens")
+            continue
+        if r["argmaxEqual"] < BATCH_CHECK_MIN_SAME * n or not r["top1Mean"] <= BATCH_CHECK_MAX_MEAN:
+            ok = False
+        parts.append(
+            f"the same most likely token at {r['argmaxEqual']} of {n} positions, its log-probability "
+            f"{r['top1Mean']:.3f} apart on average and {r['top1Max']:.2f} at most"
+        )
+    return ok, "; ".join(parts)
 
 
 def warmup_steps_for(n_examples: int, batch_size: int, grad_accum: int, epochs: float, ratio: float) -> tuple[int, int]:
@@ -695,7 +723,8 @@ def peak_memory_gb() -> dict:
 #   model.generation_config.eos_token_id, and generate(..., eos_token_id=[...],
 #   do_sample=...) in stop_token_ids, sampling_kwargs and the generate helpers;
 #   a plain tokenizer call with padding_side="left", padding=True and
-#   add_special_tokens=False in generate_batch and batch_matches_single;
+#   add_special_tokens=False in generate_batch, batch_matches_single and
+#   batch_agreement, and the plain forward call model(**inputs).logits there;
 #   torch.cuda.max_memory_reserved/allocated and get_device_properties.
 
 
@@ -893,6 +922,71 @@ def generate_batch(model, tokenizer, prompts: list[tuple[str, str]], content_lis
         prompt_tokens = int(inputs["attention_mask"][row].sum().item())
         results.append(_result(tokenizer, new, prompt_tokens, stop_ids, getattr(tok, "pad_token_id", None)))
     return results
+
+
+def _forward_logits(model, inputs: dict):
+    """One plain forward pass in 16-bit arithmetic, as generation runs; returns the logits."""
+    import torch
+
+    dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    with torch.inference_mode(), torch.autocast("cuda", dtype=dtype):
+        try:
+            return model(**inputs).logits
+        except (TypeError, ValueError) as e:
+            if "mm_token_type_ids" not in str(e) or "mm_token_type_ids" not in inputs:
+                raise
+            return model(**{k: v for k, v in inputs.items() if k != "mm_token_type_ids"}).logits
+
+
+def batch_agreement(model, tokenizer, pair: list[tuple[str, str]], content_list: bool, n_tokens: int, stop_ids: set[int]) -> list[dict]:
+    """How close the batched path is to the one-at-a-time path, for a few requests.
+
+    Each request is first answered on its own, greedily, for n_tokens tokens.
+    Then the prompt with that answer goes through the model alone and in a
+    left-padded batch with the other requests, and the two predictions of
+    every token of the answer are compared.
+
+    Comparing two greedy texts instead is too strict: a fine-tuned model often
+    finds two words almost equally likely, and rounding (the arithmetic is
+    16-bit) then decides between them differently in a batch. On a GPU run with
+    a trained adapter the two texts parted after 160 characters at a word whose
+    two candidates were 0.12 apart, while every figure below was the same for
+    a batch with no padding at all, which is rounding and not a fault.
+    """
+    import torch
+
+    tok = text_tokenizer(tokenizer)
+    tok.padding_side = "left"
+    singles = [generate_one(model, tokenizer, s, u, content_list, n_tokens, True, stop_ids) for s, u in pair]
+    prompts = [render_prompt_text(tokenizer, s, u, content_list) for s, u in pair]
+    fulls = [p + r["raw"] for p, r in zip(prompts, singles)]
+
+    def count(text: str) -> int:
+        return len(tok([text], add_special_tokens=False)["input_ids"][0])
+
+    answer_tokens = [count(f) - count(p) for f, p in zip(fulls, prompts)]
+    batch_logits = _forward_logits(model, _text_inputs(tokenizer, fulls))
+    rows = []
+    for i, n in enumerate(answer_tokens):
+        if n <= 0:
+            rows.append({"positions": 0, "argmaxEqual": 0, "top1Mean": float("nan"), "top1Max": float("nan")})
+            continue
+        single_logits = _forward_logits(model, _text_inputs(tokenizer, [fulls[i]]))
+        # The positions that predict the answer's tokens: the last n before the end.
+        alone = torch.log_softmax(single_logits[0, -(n + 1):-1].float(), dim=-1)
+        batched = torch.log_softmax(batch_logits[i, -(n + 1):-1].float(), dim=-1)
+        best = alone.max(dim=-1)
+        apart = (batched.gather(-1, best.indices.unsqueeze(-1)).squeeze(-1) - best.values).abs()
+        rows.append({
+            "positions": n,
+            "argmaxEqual": int((batched.argmax(dim=-1) == best.indices).sum().item()),
+            "top1Mean": float(apart.mean().item()),
+            "top1Max": float(apart.max().item()),
+        })
+        del single_logits, alone, batched
+    del batch_logits
+    torch.cuda.empty_cache()
+    return rows
 
 
 def _result(tokenizer, new_ids: list[int], prompt_tokens: int, stop_ids: set[int], pad_id) -> dict:
