@@ -11,89 +11,125 @@ terminal on the rented machine, one block at a time.
 ## 1. What this does and what it costs
 
 The scripts take Google's Gemma 4 31B (licence Apache 2.0) and train a small add-on to it, called
-an **adapter** (a few hundred megabytes of extra weights; the big model itself does not change).
-The adapter teaches the model to write the coach's JSON comment straight away, without its
-"thinking" mode. The method is **QLoRA**: the big model is loaded in 4-bit form (a compressed
-copy that fits in less memory) and only the adapter is trained.
+an **adapter** (522 MB of extra weights on the measured run; the big model itself
+does not change). The adapter teaches the model to write the coach's JSON comment straight away,
+without its "thinking" mode. The method is **QLoRA**: the big model is loaded in 4-bit form (a
+compressed copy that fits in less memory) and only the adapter is trained.
 
-You need one rented NVIDIA GPU with **48 GB or more** of memory for a few hours.
+You need one rented NVIDIA GPU with **80 GB or more** of memory (an A100 80 GB or an H100) for
+a few hours. A 48 GB card is not enough for the pilot set: its training lines are 2,100 to 3,400
+tokens long (a **token** is a piece of a word, the unit the model reads), and with them the
+training used up to 62 GB of GPU memory (64.7 GB counting what PyTorch kept in reserve, the
+figure the script prints; measured on one H100 NVL at Runpod, 11 December 2026).
 
-Prices seen in December 2026 (check the live price, they change often and the sources disagree):
+Prices in Runpod's price list on 11 December 2026, per hour, in its two offers: **Community
+Cloud** (machines of independent providers, cheaper) and **Secure Cloud** (machines in
+professional data centres; the measured run used Secure Cloud). Check the live price, it changes
+often:
 
-| GPU        | Memory | RunPod, per hour  | Comment                           |
-| ---------- | ------ | ----------------- | --------------------------------- |
-| RTX A6000  | 48 GB  | about $0.33–$0.69 | cheapest that should fit; slowest |
-| L40S       | 48 GB  | about $0.86–$1.09 | faster than the A6000             |
-| A100 80 GB | 80 GB  | about $1.39–$2.19 | the comfortable choice            |
-| H100 80 GB | 80 GB  | about $2.69–$4.39 | fastest, most expensive           |
+| GPU             | Memory | Community Cloud | Secure Cloud | Comment                                                      |
+| --------------- | ------ | --------------- | ------------ | ------------------------------------------------------------ |
+| RTX A6000       | 48 GB  | $0.33           | $0.69        | does not fit the pilot set (62 GB measured peak)             |
+| L40S            | 48 GB  | $0.79           | $1.09        | does not fit the pilot set (62 GB measured peak)             |
+| A100 PCIe 80 GB | 80 GB  | $1.19           | $2.09        | cheapest that should fit; slower than an H100 (not measured) |
+| A100 SXM 80 GB  | 80 GB  | $1.39           | $2.19        | should fit; not measured                                     |
+| H100 PCIe 80 GB | 80 GB  | $1.99           | $2.89        | should fit; not measured (none was free that day)            |
+| H100 NVL        | 94 GB  | $2.59           | $3.19        | the GPU of the measured run                                  |
+| H100 SXM 80 GB  | 80 GB  | $2.69           | $4.39        | should fit; not measured                                     |
 
-How long a whole pilot takes (download, dry run, training, the two answer files) for a set of
-about 2,000 lines, **all estimates** (step 5 shows the arithmetic; nobody has published a
-training time for this model on these GPUs, and the memory figures come from search results, not
-from pages we could read). The time grows with the number of lines: 3,000 lines take one and a
-half times as long.
+Nobody ran the kit on a 48 GB card: what rules them out is the peak measured on the H100, which
+is higher than their whole memory. The 80 GB cards should fit, since that peak is below 80 GB,
+but only the H100 NVL was measured.
 
-| GPU        | Training (2 epochs) | Whole pilot | Cost at the prices above |
-| ---------- | ------------------- | ----------- | ------------------------ |
-| H100 80 GB | about 3–5 hours     | 5–8 hours   | about $13–$35            |
-| A100 80 GB | about 6–10 hours    | 8–13 hours  | about $11–$28            |
-| RTX A6000  | about 12–20 hours   | 15–24 hours | about $5–$17             |
+How long the pilot takes on the H100 NVL (Secure Cloud, $3.19 an hour, 11 December 2026), with
+2,916 training lines and 163 held-out lines (measured for the training, estimated for the whole
+pilot), and an **estimate** for the A100 80 GB. The time
+grows with the number of lines: twice as many lines take about twice as long.
 
-The L40S probably sits between the A100 and the A6000. On an A6000 the training needs at least a
-whole night. The dry run (step 4) prints the real speed of your GPU: if its estimate is beyond
-your budget, stop the pod and re-plan before the real run.
+| GPU        | Training (2 epochs)      | Speed                              | Cost of the training                  | Whole pilot                                  |
+| ---------- | ------------------------ | ---------------------------------- | ------------------------------------- | -------------------------------------------- |
+| H100 NVL   | 2.44 hours (measured)    | 1,783 tokens per second (measured) | about $7.80                           | a little under 4 hours, about $12 (estimate) |
+| A100 80 GB | about 5 hours (estimate) | about half the H100's (estimate)   | about $6–$11 (5 hours at $1.19–$2.19) | not estimated                                |
 
-Be aware: these scripts were written from Unsloth's official Gemma 4 31B notebook. Their first
-run on a GPU (one H100, December 2026, with the package versions step 4 installs) found and fixed
-problems in the generation path. Libraries change every month, so another GPU or a later install
-can behave differently. That is why step 4 has a **dry run**: it trains for a few steps on the longest lines, then a second
-command generates a few answers, so that any problem shows up in minutes rather than after
-hours. The scripts also check themselves before training and stop with an explanation when
-something is off.
+On the H100, the training time, the speed and the cost of the training are measured. The whole
+pilot (install, download, dry run, training, the two answer files) is an estimate built from the
+measured steps: our own first run took about 4.7 hours of pod time and about $15, because it
+included detours (three dry runs, a stalled generation that had to be fixed). For the A100 80 GB,
+"about half as fast as an H100" is a common rule for this kind of work, not a measurement. The
+dry run (step 4) prints the real speed of your GPU: if its estimate is beyond your budget, stop
+the pod and re-plan before the real run.
+
+Be aware: these scripts were written from Unsloth's official Gemma 4 31B notebook. They have run
+end to end once: the training, the answers of the trained model and the answers of the untrained
+model, on one H100 NVL at Runpod on 11 December 2026, with the package versions step 4 installed
+that day
+(torch 2.14.1, unsloth 2026.12.6, transformers 5.5.0, trl 1.19.0, peft 0.22.0, bitsandbytes
+0.50.2). That run found and fixed problems in the generation path. The kit has not run on any
+other GPU, with any other versions, or on a 48 GB card. Libraries change every month, so another
+GPU or a later install can behave differently. That is why step 4 has a **dry run**: it trains
+for a few steps on the longest lines, then a second command generates a few answers, so that any
+problem shows up in minutes rather than after hours. The scripts also check themselves before
+training and stop with an explanation when something is off.
 
 ## 2. Choosing and renting the GPU
 
-**Pick one GPU with 48 GB or more**: RTX A6000, L40S or A100 80 GB. A 24 GB card (RTX 4090,
-RTX 3090) is not enough: about 22 GB was reported for this model with 2,048-token examples (a
-search result, not a page we could read), and ours are about 3,000 tokens, up to 6,000. **80 GB (A100) is the comfortable choice**: no memory
-worries and faster training.
+**Pick one GPU with 80 GB or more**: an A100 80 GB (the cheapest that should fit) or an H100 (the
+fastest; the measured run used an H100 NVL with 94 GB). A 48 GB card (RTX A6000, L40S) is not
+enough for the pilot set: the training peaked at 62 GB with its lines of 2,100 to 3,400 tokens
+(measured on one H100 NVL at Runpod, 11 December 2026). A 24 GB card (RTX 4090, RTX 3090) is
+even further from it. If your own set has much shorter lines, a smaller card might do, but
+nobody has measured how short they would have to be.
 
-The worked example below uses RunPod. The steps come from RunPod's documentation as seen in search
-results; **the labels on the buttons may differ** from what is written here.
+The worked example below uses Runpod. The steps follow Runpod's documentation as it read in
+December 2026 and the measured run; **the labels on the buttons may differ** from what is
+written here, where the documentation did not give them.
 
-1. Create an account on runpod.io and add some credit (for example $25).
-2. Go to **Pods** and click **Deploy** (the label may differ).
-3. Choose the GPU (for example "A100 80GB" or "RTX A6000"), and **On-Demand** rather than Spot or
+1. Create an account on runpod.io and add some credit (for example $25). As Runpod's
+   documentation said in December 2026, you need at least one hour's worth of credit for the
+   chosen machine to start an on-demand pod.
+2. Go to **Pods** and click **Deploy**.
+3. Choose the GPU (for example "A100 80GB" or "H100 NVL"), and **On-Demand** rather than Spot or
    Interruptible (a spot machine can be taken away in the middle of the training).
-4. Choose the template **Runpod PyTorch** (the default; the label may differ). It gives you a
-   machine with Python, PyTorch and JupyterLab.
+4. Choose the template **Runpod PyTorch** (the measured run used "Runpod Pytorch 2.8.0"; the
+   label may differ). It gives you a machine with Python, PyTorch and JupyterLab.
 5. Set the disks (the labels may differ):
-   - **Volume disk**: 100 GB, mounted at `/workspace`. Everything you keep goes there: the model
-     download (probably about 62 GB, an estimate), the code, the data, the checkpoints (about 1 GB
-     each, an estimate) and the results. It survives a restart of the pod.
-   - **Container disk**: 50 GB. This holds the installed Python packages. It is probably wiped
-     when the pod stops (we could not read RunPod's page on this).
-6. Click **Deploy**. Billing starts now, by the second according to search results (check the
-   live page), until you stop the pod.
-7. When the pod is running, click **Connect** and open **JupyterLab**. In JupyterLab, open
-   **File > New > Terminal**. That is where the commands go.
+   - **Volume disk**: 60 GB is enough for a pilot, 100 GB is comfortable. It is mounted at
+     `/workspace`, and everything you keep goes there: the model download (18 GB), the code, the
+     data, the checkpoints (10 of them took 7.3 GB on the measured run, about 0.75 GB each) and the results
+     (the adapter is 522 MB). On the measured run the volume held about 26 GB at the end. It
+     survives a stop and restart of the pod.
+   - **Container disk**: 50 GB. This holds the installed Python packages. As Runpod's
+     documentation said in December 2026, it is temporary and erased when the pod stops.
+6. Click **Deploy On-Demand** (the label the documentation gave in December 2026). Billing starts
+   now: the GPU until you stop the pod, the volume disk until you terminate it (see below). As Runpod's documentation said in December 2026, pods are
+   billed by the second, for the GPU and for the disks, with no fees for data going in or out.
+7. When the pod is running, click **Connect** and open **JupyterLab** (under **HTTP Services**,
+   usually port 8888). In JupyterLab, open **File > New > Terminal**. That is where the commands
+   go.
 
-**When you are done, stop or terminate the pod**, or it keeps billing:
+**When you are done, stop or terminate the pod**, or it keeps billing. As Runpod's documentation
+said in December 2026 (the buttons are in your pod's panel on the **Pods** page):
 
-- **Stop**: the GPU is released and the GPU billing stops. The files in `/workspace` are kept,
-  and RunPod bills the storage (about $0.20 per GB per month while stopped, so about $20 a month
-  for 100 GB; from search results, check the live page). Everything outside `/workspace`, such as the installed packages, is lost. When you
-  start the pod again, the same kind of GPU may not be free.
-- **Terminate**: everything is deleted, including `/workspace`, and all billing ends. **Download
-  your results first** (step 6).
+- **Stop** (square icon): the GPU is released and the GPU billing stops. The files in
+  `/workspace` (the volume disk) are kept, and Runpod bills them at $0.20 per GB per month while
+  the pod is stopped (against $0.10 while it runs), so about $12 a month for a 60 GB volume and
+  about $20 a month for 100 GB. The container disk is erased, so everything outside
+  `/workspace`, such as the installed packages, is lost. When you start the pod again, it might
+  land on a different machine or get no GPU at all, if the GPUs of its machine are taken.
+- **Terminate** (trash icon; you stop the pod first): everything is deleted for good, including
+  `/workspace`, and all billing ends. **Download your results first** (step 6).
 
-We could not read RunPod's own pages on what stop and terminate keep; check them if your files
-matter.
+Two things can lose your files: **terminating** the pod, and your **balance reaching $0**. As
+Runpod's documentation said in December 2026, when the balance reaches $0 the pods are stopped
+automatically, and a pod without a network volume (a separate, paid storage that this guide does
+not use) is then terminated, and its data cannot be recovered. Keep enough credit while your
+files are on the pod, and download what matters.
 
-European alternatives: Scaleway (L40S 48 GB about €1.40 per hour, H100 about €2.73, excluding
-VAT, billed per minute, some GPUs need an identity check) and OVHcloud (L40S about €1.40, A100
-about €2.75, probably excluding VAT and possibly older prices); from search results, check the live
-pages. How you open a terminal there was not researched.
+European alternatives (their 48 GB L40S does not fit the pilot set, see above): Scaleway (L40S
+48 GB about €1.40 per hour, H100 about €2.73, excluding VAT, billed per minute, some GPUs need an
+identity check) and OVHcloud (L40S about €1.40, A100 about €2.75, probably excluding VAT and
+possibly older prices; check that the A100 has 80 GB, because a 40 GB A100 is too small); from search results, check the live pages. How you open a terminal there
+was not researched.
 
 ## 3. Getting the code and the data onto the machine
 
@@ -161,7 +197,7 @@ ls -l /workspace/data
 
 **Every time you open a new terminal** (also in steps 5 and 6, after a closed browser tab, or the
 next morning), first run this block. It goes to the code folder, and tells the download library to
-keep the model on the volume, not on the container disk (which is too small and wiped on a stop):
+keep the model on the volume, not on the container disk (which is wiped on a stop):
 
 ```bash
 cd /workspace/en-croissant-analyse && export HF_HOME=/workspace/hf
@@ -199,8 +235,9 @@ Check that the self-test passes (it needs no GPU and takes a second):
 python3 -m unittest discover -s training -p 'test_*.py'
 ```
 
-Now the **dry run**. The first time, it downloads the model (probably about 62 GB, maybe 10 to 30
-minutes; both are estimates). Its output is also saved in `/workspace/dry-run.log`:
+Now the **dry run**. The first time, it downloads the model: Unsloth's 4-bit copy, 18 GB on disk
+in `/workspace/hf` (measured; it took a few minutes on Runpod, not timed exactly, and no Hugging
+Face account was needed). Its output is also saved in `/workspace/dry-run.log`:
 
 ```bash
 python3 -u training/train.py --train /workspace/data/train.jsonl --heldout /workspace/data/heldout.jsonl --out /workspace/out/dry-run --dry-run 2>&1 | tee /workspace/dry-run.log
@@ -208,11 +245,13 @@ python3 -u training/train.py --train /workspace/data/train.jsonl --heldout /work
 
 A good dry run prints, in this order:
 
-1. `Read 2000 training lines and 100 held-out lines; every line is valid.` (your numbers).
+1. `Read 2916 training lines and 163 held-out lines; every line is valid.` (the pilot set's
+   numbers; yours may differ).
 2. `GPU: ...` with the name and memory of your GPU.
 3. Loading messages from Unsloth, possibly the warning
    `This Gemma-4 model expects an empty thought channel on non-thinking turns`. That warning is
-   expected.
+   expected. So is a warning that xformers (an optional speed-up library) cannot be loaded: on
+   the measured run it did not load with the installed torch, and Unsloth works without it.
 4. `Template: the generation prompt ends with the empty thought channel: thinking is off`.
    (If the prompt turns thinking on, or lacks that empty channel, the script stops here.)
 5. `Token lengths, training: ... max ... tokens`, then one complete training example, as the
@@ -225,7 +264,10 @@ A good dry run prints, in this order:
 7. A few lines of training progress with a `loss` value, then `Evaluation ... works`.
 8. `Peak GPU memory: ... GB`, the training speed in tokens per second and the **estimated time
    of the real run**. Write those down. (Unsloth uses the free memory of the GPU to go faster,
-   so the peak is not the least the training needs.)
+   so the peak is not the least the training needs.) For comparison, the real run on the H100
+   NVL (11 December 2026) printed a peak of 64.7 GB (memory reserved; 62.1 GB was actually in use,
+   the 62 GB quoted in step 1) and trained 1,783 tokens per second; the dry run's
+   speed is a little lower, because it includes the start-up.
 
 Then check the generation path, which the answers of step 6 depend on. This loads the untrained
 model in a new process and answers 8 requests (a few minutes):
@@ -235,8 +277,9 @@ python3 -u training/generate.py --requests /workspace/data/eval-requests.jsonl -
 ```
 
 It should print `Batch check passed: generating in batches` before the answers and end with
-`8 of 8 requests answered`. The untrained model usually wraps its JSON in a code fence, so
-"bare JSON" may be 0 while "would be accepted by the app" is 8; that is expected. If it prints
+`8 of 8 requests answered`. The untrained model wraps its JSON in a code fence (on the measured
+run it did so in every answer), so "bare JSON" may be 0 while "would be accepted by the app" is
+8; that is expected. If it prints
 `warning: the batch check did not pass` instead, the answers still come, but treat it as a failed
 dry run (see "If something goes wrong" below).
 
@@ -254,12 +297,14 @@ cd /workspace/en-croissant-analyse && export HF_HOME=/workspace/hf
 ```
 
 How long it takes: the training reads every token of every line once per epoch (one pass over the
-data). With 2,000 lines of about 3,000 tokens and 2 epochs, that is 2,000 × 3,000 × 2 = 12
-million tokens. If the GPU trains about 500 tokens per second (**a guess** for an A100, from the
-size of the model and the speed of the GPU; the dry run prints the real figure for your GPU), that
-is 24,000 seconds, about 6.7 hours. An H100 may be about twice as fast, an A6000 about half as
-fast. Use the estimate the dry run printed; before training, the script also measures the
-held-out loss of the untrained model, which takes a few minutes.
+data). The pilot set has 2,916 lines of about 2,700 tokens each, 7.84 million tokens per epoch;
+with 2 epochs that is about 15.7 million tokens. The H100 NVL of the measured run trained 1,783
+tokens per second, so 15.7 million / 1,783 = about 8,800 seconds, about 2.4 hours (measured:
+8,798 seconds, 2.44 hours, including the two held-out evaluations of about 2 minutes each). An
+A100 80 GB is probably about half as fast (an estimate, not measured), about 5 hours. The dry
+run prints the speed of your own GPU and the estimate it gives for your set: use that. Before
+training, the script also measures the held-out loss of the untrained model, which took about 2
+minutes more on the H100 (163 lines).
 
 The real run takes hours, and a closed browser tab would stop a command typed in the normal way.
 Start it with `nohup`, which keeps it running in the background and writes everything it prints
@@ -275,10 +320,13 @@ nohup python3 -u training/train.py --train /workspace/data/train.jsonl --heldout
 
 **Or, for a run overnight**, one command that trains and then writes both answer files of step 6,
 so that the GPU does not sit idle (and billing) between the steps. Each step starts only if the
-one before succeeded. The pod keeps billing after the last step until you stop it:
+one before succeeded. The pod keeps billing after the last step until you stop it. Before you go
+to bed, check that your credit covers the whole night: the hours until you will stop the pod,
+times the hourly price (on the H100 NVL at $3.19 an hour, 10 hours cost about $32). If the
+balance reaches $0, Runpod stops the pod and then deletes it with all your files (see step 2):
 
 ```bash
-nohup sh -c 'python3 -u training/train.py --train /workspace/data/train.jsonl --heldout /workspace/data/heldout.jsonl --out /workspace/out/pilot-1 && python3 -u training/generate.py --requests /workspace/data/eval-requests.jsonl --adapter /workspace/out/pilot-1/adapter --out /workspace/out/pilot-1/answers-tuned.jsonl && python3 -u training/generate.py --requests /workspace/data/eval-requests.jsonl --out /workspace/out/pilot-1/answers-base.jsonl' > /workspace/out/pilot-1/all.log 2>&1 &
+nohup sh -c 'python3 -u training/train.py --train /workspace/data/train.jsonl --heldout /workspace/data/heldout.jsonl --out /workspace/out/pilot-1 && python3 -u training/generate.py --requests /workspace/data/eval-requests.jsonl --adapter /workspace/out/pilot-1/adapter --out /workspace/out/pilot-1/answers-tuned.jsonl --batch-size 16 && python3 -u training/generate.py --requests /workspace/data/eval-requests.jsonl --out /workspace/out/pilot-1/answers-base.jsonl --batch-size 16' > /workspace/out/pilot-1/all.log 2>&1 &
 ```
 
 Follow it (press Ctrl+C to stop following; the training goes on). Use `all.log` in place of
@@ -291,7 +339,8 @@ tail -f /workspace/out/pilot-1/train.log
 With the overnight command, each of the two answer runs should print
 `Batch check passed: generating in batches` in `all.log` a few minutes after it starts. If one
 prints `warning: the batch check did not pass`, it is writing its answers one at a time, many
-times slower, while the pod bills: stop it as "If something goes wrong" below says.
+times slower, while the pod bills: stop it as "If something goes wrong" below says. The same
+holds if one prints `warning: batch generation failed` (a batch of 16 did not fit): see step 6.
 
 If you prefer `tmux` (a terminal that keeps running when you disconnect), install it and start a
 session:
@@ -304,8 +353,8 @@ apt-get update && apt-get install -y tmux
 tmux new -s train
 ```
 
-Inside it, run the block of step 4, then the training, which also writes its output to
-`train.log`:
+Inside it, run the block of step 4, then `mkdir -p /workspace/out/pilot-1` (above) if you have
+not run it yet, then the training, which also writes its output to `train.log`:
 
 ```bash
 cd /workspace/en-croissant-analyse && export HF_HOME=/workspace/hf
@@ -329,15 +378,29 @@ held-out lines. After epoch 1 that number should be clearly below the value befo
 after epoch 2 it should stay level or go down a little. If it goes clearly **up** at epoch 2 while
 the training loss keeps falling, the model is learning the training lines by heart: note it in
 your report (the checkpoints in `/workspace/out/pilot-1/checkpoints` include the one at the end of
-epoch 1; with the default settings it is `checkpoint-250`).
+epoch 1). An epoch has about as many updates as the number of lines divided by 8 (365 for the
+pilot set's 2,916 lines), and a checkpoint is written every 50 updates. So with the commands
+above the nearest checkpoint comes a little before the end of epoch 1: `checkpoint-350` for the
+pilot set. The measured run added `--save-steps 73` to its command, so its `checkpoint-365` fell
+exactly at the end of epoch 1; add the same option if you want that.
+
+An example of a healthy run, the measured run on the H100 NVL (11 December 2026, the pilot set,
+default options): held-out loss 1.31 before training, 0.43 after epoch 1, 0.41 after epoch 2;
+training loss 1.22 at the start, 0.42 at the end of epoch 1, 0.39 at the end; peak GPU memory
+64.7 GB; 1,783 tokens per second. Your figures will differ with other data, but they should
+follow the same pattern.
 
 If the run is interrupted (pod stopped, crash), start it again with `--resume`. It continues from
 the last checkpoint, which is written every 50 updates (`--save-steps`), so at most those updates
-are done again. Use the same options as before (the script checks):
+are done again (about 10 minutes on the H100, where an update took about 12 seconds). After a
+stop of the pod, run the install lines of step 4 again first. Use the same options as before
+(the script checks):
 
 ```bash
 nohup python3 -u training/train.py --train /workspace/data/train.jsonl --heldout /workspace/data/heldout.jsonl --out /workspace/out/pilot-1 --resume > /workspace/out/pilot-1/train-resume.log 2>&1 &
 ```
+
+Follow it with `tail -f /workspace/out/pilot-1/train-resume.log` (not `train.log`).
 
 If it says `there is no checkpoint`, the run stopped before its first checkpoint: run the first
 command again, without `--resume`.
@@ -361,23 +424,39 @@ cd /workspace/en-croissant-analyse && export HF_HOME=/workspace/hf
 
 Run `generate.py` twice on the same requests: once with the adapter (the trained model), once
 without it (the untrained model, the control). Both use the same prompt, thinking off, and the
-sampling a server applies when the app sends no temperature. Each takes roughly 15 to 60 minutes
-for a few hundred requests (an estimate; it prints its speed as it goes). It generates 4 requests
-at a time (`--batch-size`) after a check on two requests: they are answered together, and each
-word the batch wrote must be the one the model prefers when it reads that request alone, or as
-good as (it prints the figures as a `Batch check` line). If the check does not pass, it goes one
-request at a time, which is many times slower: see "If something goes wrong" below.
+sampling a server applies when the app sends no temperature. Each run first loads the model and
+checks the batches, which took about 2 minutes on the H100 once the model was downloaded; it
+prints its speed as it goes.
+
+It answers several requests at a time (`--batch-size`, 4 by default) after a check on two
+requests: they are answered together, and each word the batch wrote must be the one the model
+prefers when it reads that request alone, or as good as (it prints the figures as a `Batch check`
+line). Batches matter a lot for the time. Measured on the H100 NVL (11 December 2026): one request
+at a time is very slow, 3.3 tokens per second (about 50 seconds for one answer); `--batch-size 4`
+gives about 13 tokens per second; `--batch-size 16` gives 37 to 41 tokens per second. With
+`--batch-size 16`, the trained model answered 340 requests in 25.5 minutes and the untrained
+model in 28.4 minutes (its answers are longer). On an 80 GB GPU, use
+`--batch-size 16`, as in the commands below: with prompts of 2,100 to 3,000 tokens, it needed
+47.6 GB of GPU memory at the peak on the H100 (PyTorch may show up to 92 GB in use, but that is
+its own cache, not need), well below 80 GB, so it should fit; only the H100 NVL was measured. If
+the check does not pass, it goes one request at a time: see "If
+something goes wrong" below.
+
+If a batch does not fit in the GPU's memory, the script prints `warning: batch generation failed`
+and continues one request at a time, which is many times slower. Stop it (Ctrl+C, or the
+`pkill` command of "If something goes wrong" below) and run the same command again with a smaller
+`--batch-size`, for example 8. The answers already written are kept.
 
 The trained model:
 
 ```bash
-python3 -u training/generate.py --requests /workspace/data/eval-requests.jsonl --adapter /workspace/out/pilot-1/adapter --out /workspace/out/pilot-1/answers-tuned.jsonl
+python3 -u training/generate.py --requests /workspace/data/eval-requests.jsonl --adapter /workspace/out/pilot-1/adapter --out /workspace/out/pilot-1/answers-tuned.jsonl --batch-size 16
 ```
 
 The untrained model:
 
 ```bash
-python3 -u training/generate.py --requests /workspace/data/eval-requests.jsonl --out /workspace/out/pilot-1/answers-base.jsonl
+python3 -u training/generate.py --requests /workspace/data/eval-requests.jsonl --out /workspace/out/pilot-1/answers-base.jsonl --batch-size 16
 ```
 
 If one is interrupted, run the same command again: answers already written are kept and skipped.
@@ -385,7 +464,10 @@ Each prints at the end two counts: the answers that are bare JSON with the four 
 training teaches), and the answers the app would accept (it also takes JSON wrapped in markdown
 fences or in a sentence). Each line of the files holds the raw `answer`, those two flags (`valid`,
 `validForApp`), the extracted comment (`answerJson`) and `promptSha256`, which must be the same in
-both files (same prompt).
+both files (same prompt). On the measured run, all 340 answers of the trained model were bare JSON
+with the four keys (141 tokens long on average). The untrained model wrapped every one of its 340
+answers in a markdown fence (195 tokens on average): none was bare JSON, and the app would accept
+all of them.
 
 **Download and send back** these four files (right-click them in JupyterLab's file browser, then
 Download):
@@ -395,7 +477,7 @@ Download):
 - `/workspace/out/pilot-1/answers-tuned.jsonl`
 - `/workspace/out/pilot-1/answers-base.jsonl`
 
-Also keep `/workspace/out/pilot-1/train.log` (or `all.log`). The `/workspace/out/pilot-1/adapter`
+Also download `/workspace/out/pilot-1/train.log` (or `all.log`) the same way. The `/workspace/out/pilot-1/adapter`
 folder is the model: keep it. To download a folder, pack it first, then download the `.tar` file:
 
 ```bash
@@ -417,14 +499,19 @@ If something goes wrong:
 
 - **Out of memory** (`STOPPED: the GPU ran out of memory`, or `CUDA out of memory`): the memory
   depends on the longest lines actually trained, so lowering `--max-seq-length` does not help.
-  Either rent a bigger GPU (80 GB), or leave the longest lines out with `--drop-longer-than N`
-  (for example N = the 95th percentile of the token-length report; the script says how many lines
-  it left out). Run the dry run again with the same option first.
+  Either rent a GPU with more memory (80 GB at least; the H100 NVL has 94 GB), or leave the
+  longest lines out with `--drop-longer-than N` (for example N = the 95th percentile of the
+  token-length report; the script says how many lines it left out). Run the dry run again with
+  the same option first. On a 48 GB card this is not a way out for the pilot set: its median line
+  is already 2,724 tokens and the training needed 62 GB with lines up to 3,371 tokens, so most
+  lines would probably have to go (an estimate; nobody measured how short the lines must be for
+  48 GB).
 - **The download stalls** or fails: press Ctrl+C and run the same command again; it continues
   where it stopped. Check that the volume has free space (`df -h /workspace`) and that
-  `HF_HOME` is set. If it fails with a 401 or "gated" message, the model needs a Hugging Face
-  account: create a token at huggingface.co (Settings, Access Tokens) and run
-  `export HF_TOKEN=...` with it before the command.
+  `HF_HOME` is set. The measured run needed no Hugging Face account. If it fails with a 401 or
+  "gated" message all the same, the model now needs a Hugging Face account: create a token at
+  huggingface.co (Settings, Access Tokens) and run `export HF_TOKEN=...` with it before the
+  command.
 - **A template or label check fails** (`STOPPED: the chat template check failed`,
   `the answer-only mask is wrong`, or `the labels the model receives ... differ`): **stop, do not
   train**, and send back the whole output (`/workspace/dry-run.log`). Then **Stop** the pod (not
@@ -433,8 +520,8 @@ If something goes wrong:
   wrong thing.
 - **The batch check does not pass** (`warning: the batch check did not pass`, or
   `the batch check itself failed`): the answers are still right, but they are written one request
-  at a time, many times slower (on our run 3 words a second against 40 with `--batch-size 16`).
-  Stop the run: Ctrl+C if it runs in your terminal, or this if it runs in the background:
+  at a time, many times slower (on the H100 NVL, 3.3 tokens a second against 37 to 41 with
+  `--batch-size 16`). Stop the run: Ctrl+C if it runs in your terminal, or this if it runs in the background:
 
   ```bash
   pkill -INT -f training/generate.py
@@ -448,7 +535,9 @@ If something goes wrong:
   the dataset tool wrote, or it was cut during the upload. Upload it again.
 - **No CUDA GPU was found**: you are not on the GPU machine, or the pod has no GPU. If
   `nvidia-smi` does show the GPU, the torch that the install brought may not match the machine's
-  driver (not verified; it depends on the template). Send the output of these two commands, and
+  driver. On the measured run, the install replaced the template's torch 2.8.0 with torch 2.14.1
+  (built for CUDA 13.0), and that worked on the template "Runpod Pytorch 2.8.0" with an H100 NVL;
+  other templates and machines were not tried. Send the output of these two commands, and
   next time pick the newest PyTorch template:
 
   ```bash
@@ -469,14 +558,17 @@ You can change each with an option of `train.py` (`python3 training/train.py --h
   but also learn the training lines by heart more easily.
 - **Learning rate 1e-4** (`--lr`): how big each correction is. The notebook uses 2e-4 for a short
   60-step demo, with the comment "Reduce to 2e-5 for long training runs". 1e-4 is five times that
-  2e-5: our run is 500 updates, not thousands, and with alpha equal to the rank the adapter's
-  updates are not scaled up, so a value between the two seemed right. This is a judgement, not a
-  measured result. If the held-out loss jumps around or rises early, try 5e-5.
+  2e-5: our run is 500 to 750 updates (730 on the pilot set), not thousands, and with alpha
+  equal to the rank the adapter's updates are not scaled up, so a value between the two seemed
+  right. This is a judgement, not a
+  measured result, although on the pilot run the held-out loss fell smoothly with it (1.31,
+  0.43, 0.41). If the held-out loss jumps around or rises early, try 5e-5.
 - **A checkpoint every 50 updates** (`--save-steps`): an interruption loses at most 50 updates
-  (roughly 20 to 40 minutes, an estimate). Each checkpoint takes about 1 GB of the volume (an
-  estimate).
+  (about 10 minutes on the H100 NVL, measured at about 12 seconds per update; about 20 minutes
+  on an A100 80 GB, an estimate). Each checkpoint takes about 0.75 GB of the volume (measured:
+  mostly the adapter, about 490 MB, and the optimizer state, about 250 MB).
 - **2 epochs** (`--epochs`): each line is seen twice. One pass often leaves the format unsettled;
-  three or more on 2,000 lines risk learning them by heart. The held-out loss per epoch tells you
+  three or more on a set of 2,000 to 3,000 lines risk learning them by heart. The held-out loss per epoch tells you
   which was right.
 - **Effective batch 8** (`--batch-size 1`, `--grad-accum 8`): the model sees one example at a time
   (the examples are long and memory is limited) and makes one correction every 8 examples, which
@@ -487,9 +579,12 @@ You can change each with an option of `train.py` (`python3 training/train.py --h
 - **Thinking off**: the app wants the comment directly, quickly and cheaply. Gemma 4 can "think"
   in a hidden channel first; the template used here closes that channel empty before the answer,
   both in training and in generation, so the model learns to answer at once.
-- **4-bit** (QLoRA): the 31B model takes about 62 GB in 16-bit. In 4-bit it should fit in a
-  48 GB GPU with room for long examples (an estimate; the dry run prints the real peak). The adapter is trained in full precision on top, which
-  keeps most of the quality.
+- **4-bit** (QLoRA): the 31B model takes about 62 GB in 16-bit. In 4-bit it is much smaller (the
+  download is 18 GB), but the training also needs memory for each example it reads, and that
+  grows with the length of the lines: with the pilot set's lines of up to 3,371 tokens, the
+  training peaked at 62.1 GB (64.7 GB reserved, the figure the script prints; measured on the H100
+  NVL). So it needs an 80 GB GPU, not a 48 GB one. The adapter is trained in full precision on
+  top, which keeps most of the quality.
 - **The 31B, not the 26B A4B**: the 26B A4B is a "mixture of experts" model, and several problems
   with LoRA on it have been reported. `--base` can change the model, but the kit is written and
   checked for the 31B.
