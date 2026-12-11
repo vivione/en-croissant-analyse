@@ -782,6 +782,24 @@ def stop_token_ids(tokenizer, model) -> set[int]:
     return ids
 
 
+def prepare_for_generation(model) -> None:
+    """Unsloth's switch from training to generation.
+
+    FastModel.for_inference turns gradient checkpointing off and puts the
+    key-value cache back, which preparing a model for training turns off.
+    Without it, a generation right after training recomputes the whole prompt
+    for every new token and recompiles the model again and again: on a first
+    GPU run it had produced nothing after eight minutes. The notebook does not
+    show this call; it is in the installed unsloth (models/vision.py).
+    """
+    try:
+        from unsloth import FastModel
+
+        FastModel.for_inference(model)
+    except Exception as e:  # noqa: BLE001 - generation may still work, only slowly
+        print(f"warning: FastModel.for_inference failed ({type(e).__name__}: {str(e)[:200]}); generating without it")
+
+
 def sampling_kwargs(greedy: bool) -> dict:
     if greedy:
         return {"do_sample": False}

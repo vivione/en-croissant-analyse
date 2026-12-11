@@ -534,6 +534,7 @@ def dry_run_end(args, trainer, model, tokenizer, gen_pool, from_heldout, content
 
     req = gen_pool[0]
     stop_ids = C.stop_token_ids(tokenizer, model)
+    C.prepare_for_generation(model)  # out of training mode, or the generation takes for ever
     t0 = time.time()
     result = C.generate_one(model, tokenizer, req["system"], req["user"], content_list, 700, False, stop_ids)
     seconds = time.time() - t0

@@ -114,6 +114,7 @@ def load(args, torch):
             full_finetuning=False,
         )
     tokenizer = get_chat_template(tokenizer, chat_template="gemma-4-thinking")
+    C.prepare_for_generation(model)
     return model, tokenizer
 
 
