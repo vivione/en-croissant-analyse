@@ -1,3 +1,4 @@
+import type { Chess } from "chessops/chess";
 import type { NormalMove, Role } from "chessops/types";
 import { makeSquare, opposite, parseUci, roleToChar } from "chessops/util";
 import {
@@ -5,14 +6,23 @@ import {
     type LineCause,
     type LineChange,
     type LostDefence,
+    type CaptureVerdict,
+    captureVerdict,
+    isDefended,
     type MoveChanges,
     moveChanges,
+    movedPieceSafety,
+    type NewTarget,
+    pieceActs,
     type PieceRef,
+    type PieceSafety,
     type ReplyCaptures,
+    reach,
     replyCaptures,
 } from "./changes";
 import { CLASS_ORDER, DOSSIER_LINE_PLIES, KEY_CLASSES } from "./constants";
 import {
+    capturedSquare,
     describeCapture,
     describeSacrifice,
     countWord,
@@ -32,10 +42,12 @@ import {
     type AnnotatedLine,
     annotateLine,
     countedFrom,
+    evalWords,
     formatLine,
     type LineCapture,
     lineCaptures,
     numberedLine,
+    tradeText,
 } from "./lines";
 import { type CaptureInfo, legalCaptures, moveGain } from "./material";
 import { formatEval } from "./score";
@@ -60,7 +72,7 @@ import type {
  * substance (a section, a fact or a wording the model relies on), so that a model fine-tuned on
  * one version is served requests of that version.
  */
-export const DOSSIER_VERSION = 2;
+export const DOSSIER_VERSION = 3;
 
 const MAX_CHANGES = 4;
 /** Captures named per side in the Material line. */
@@ -117,6 +129,82 @@ export interface MoveDossier {
     knownMoves: string[];
     /** "it leaves the knight on b5 to be taken (cxb5)" when the move is a sacrifice. */
     sacrificeText: string | null;
+    /**
+     * What the first move of each of `bestLines` does, same order; null for the move played and
+     * for the lines that get no such line (brief: every line but the first).
+     */
+    lineMoves: (LineMoveFacts | null)[];
+    /** What the opponent's reply (the first move of `reply`) does; deep only, else null. */
+    replyMove: LineMoveFacts | null;
+    /**
+     * For each of `replyCaptures.already`: what the engine's first choice does about it (see
+     * `captureVerdict`). Null when the move played is the first choice, there is no line, or the
+     * first choice gives check (the capture may only be delayed).
+     */
+    alreadyStopped: CaptureVerdict[] | null;
+    /** Who attacks and defends the moved piece on its new square, when an enemy piece attacks it. */
+    safety: PieceSafety | null;
+}
+
+/** What the first move of an engine line does, from the position before it (see changes.ts). */
+export interface LineMoveFacts {
+    /** "10. Qb5" */
+    move: string;
+    /**
+     * `MoveFacts.text`, with "(the pawn was defended)" or "(... undefended)" after a capture: whether
+     * the captured piece was defended on its square before the move (see `isDefended`).
+     */
+    text: string;
+    /**
+     * The square the piece lands on; null for castling and for a checkmate, where nothing else is
+     * said of the piece.
+     */
+    to: string | null;
+    /** Enemy pieces (king excluded) the moved piece attacks from `to`. */
+    attacks: NewTarget[];
+    /** The moved piece itself gives check from `to`. */
+    checks: boolean;
+    /** Own pieces it defends from `to`. */
+    defends: PieceRef[];
+    /** `replyCaptures(...).allowed` for this move, at most 2. */
+    allowed: CaptureInfo[];
+    /** False when the side to move was in check: `allowed` is then every winning capture after it. */
+    compared: boolean;
+}
+
+/** Captures named in a "What ... does" line. */
+const MAX_LINE_CAPTURES = 2;
+
+/** `LineMoveFacts` of `uci` played from `fen`; null when it is not a legal move there. */
+export function lineMoveFacts(fen: string, uci: string): LineMoveFacts | null {
+    const pos: Chess = parsePosition(fen);
+    const move = parseUci(uci);
+    if (move === undefined || !("from" in move) || !pos.isLegal(move)) return null;
+    const facts = moveFacts(pos, move);
+    const after = pos.clone();
+    after.play(move);
+    let text = facts.text;
+    if (facts.captured !== null) {
+        const what = `capturing a ${facts.captured}${facts.enPassant ? " en passant" : ""}`;
+        const defended = isDefended(pos.board, capturedSquare(pos, move));
+        const state = defended ? "defended" : "undefended";
+        text = text.replace(what, `${what} (the ${facts.captured} was ${state})`);
+    }
+    const listed = facts.castle === null && !facts.mate;
+    const acts = listed ? pieceActs(after.board, move.to) : { attacks: [], defends: [] };
+    const king = after.board.kingOf(after.turn);
+    const checks = listed && king !== undefined && reach(after.board, move.to).has(king);
+    const split = replyCaptures(pos, move);
+    return {
+        move: numberedLine(fen, [facts.san]),
+        text,
+        to: listed ? facts.to : null,
+        attacks: acts.attacks,
+        checks,
+        defends: acts.defends,
+        allowed: split.allowed.slice(0, MAX_LINE_CAPTURES),
+        compared: split.compared,
+    };
 }
 
 /** Material along one engine line, as the dossier shows it. */
@@ -151,6 +239,8 @@ const MAX_PRIOR_CAPTURES = 4;
 interface PriorCaptures {
     /** Numbered first move of the run, null when the previous ply did not capture. */
     from: string | null;
+    /** The whole run, numbered ("15. Bxe5 dxe5"), "" when there is none. */
+    moves: string;
     /** What they gained for `mover` (pawn units). */
     gain: number;
     captures: LineCapture[];
@@ -166,11 +256,16 @@ function priorCaptures(game: ReviewGame, p: number, mover: Color): PriorCaptures
         gain += ply.color === mover ? g : -g;
         first--;
     }
-    if (first === p) return { from: null, gain: 0, captures: [] };
+    if (first === p) return { from: null, moves: "", gain: 0, captures: [] };
     const start = getPly(game, first);
-    const uci = game.plies.slice(first - 1, p - 1).map((ply) => ply.uci);
+    const run = game.plies.slice(first - 1, p - 1);
+    const uci = run.map((ply) => ply.uci);
     return {
         from: numberedLine(start.fenBefore, [start.san]),
+        moves: numberedLine(
+            start.fenBefore,
+            run.map((ply) => ply.san),
+        ),
         gain,
         captures: lineCaptures(start.fenBefore, uci),
     };
@@ -266,7 +361,7 @@ export function buildMoveDossier(args: {
         annotateLine(ply.fenBefore, line, mover, DOSSIER_LINE_PLIES[tier], settle),
     );
     // The lines' own material phrases count from where the Material line does.
-    const fromPrior = `counted from before ${prior.from}`;
+    const fromPrior = `${prior.moves} (played just before)`;
     const bestLines = (
         tier === "deep"
             ? tierLines
@@ -289,14 +384,15 @@ export function buildMoveDossier(args: {
         ? materialFacts(ply, prior, ownGain, facts, replyLine, tierLines[0] ?? null, playedRank)
         : null;
     const replyOffset = prior.gain + ownGain;
+    const playedText = numberedLine(ply.fenBefore, [ply.san]);
+    let replyScope = `${playedText} (the move played)`;
+    if (prior.from !== null) {
+        replyScope =
+            ownGain !== 0 ? `${prior.moves} (played just before) and ${replyScope}` : fromPrior;
+    }
     const reply =
         replyLine !== null && (replyOffset !== 0 || (prior.from !== null && ownGain !== 0))
-            ? countedFrom(
-                  replyLine,
-                  mover,
-                  replyOffset,
-                  prior.from !== null ? fromPrior : "counting the move played",
-              )
+            ? countedFrom(replyLine, mover, replyOffset, replyScope)
             : replyLine;
 
     const previousPly = p >= 2 ? game.plies[p - 2] : null;
@@ -306,6 +402,20 @@ export function buildMoveDossier(args: {
               classification: moves[p - 1]?.classification ?? null,
           }
         : null;
+    // What the first move of each line does: every engine line's, so that the moves those lines
+    // name are known whatever the tier prints.
+    const firstMoves = lines.map((line) =>
+        line.uci.length > 0 ? lineMoveFacts(ply.fenBefore, line.uci[0]) : null,
+    );
+    const replyFirst =
+        replySource !== null && replySource.uci.length > 0
+            ? lineMoveFacts(ply.fenAfter, replySource.uci[0])
+            : null;
+    const lineMoves = bestLines.map((line, i) => {
+        if (line.multipv === playedRank || (tier === "brief" && i > 0)) return null;
+        return firstMoves[lines.findIndex((l) => l.multipv === line.multipv)] ?? null;
+    });
+
     const continuation = numberedLine(
         ply.fenAfter,
         game.plies.slice(p, p + CONTINUATION_PLIES).map((next) => next.san),
@@ -343,7 +453,28 @@ export function buildMoveDossier(args: {
         list.forEach((capture) => add(capture.san));
     }
     before.checks.forEach(add);
+    for (const first of [...firstMoves, replyFirst]) {
+        first?.allowed.forEach((capture) => add(capture.san));
+    }
     if (facts.sacrifice) add(facts.sacrifice.capture.san);
+
+    // No verdict after a first choice that gives check: the capture may only be delayed.
+    const firstUci = playedRank !== 1 ? lines[0]?.uci[0] : undefined;
+    const firstMove = firstUci !== undefined ? parseUci(firstUci) : undefined;
+    const firstFacts =
+        firstMove !== undefined && "from" in firstMove && beforePos.isLegal(firstMove)
+            ? moveFacts(beforePos, firstMove)
+            : null;
+    const alreadyStopped =
+        split !== null && firstFacts !== null && !firstFacts.check
+            ? split.already.map((e) =>
+                  captureVerdict(
+                      beforePos,
+                      firstMove as NormalMove,
+                      e.movedFrom ?? capturedSquare(parsePosition(ply.fenAfter), e.capture.move),
+                  ),
+              )
+            : null;
 
     return {
         tier,
@@ -369,6 +500,10 @@ export function buildMoveDossier(args: {
         continuation,
         knownMoves: [...known],
         sacrificeText: facts.sacrifice ? describeSacrifice(beforePos, move, facts.sacrifice) : null,
+        lineMoves,
+        replyMove: tier === "deep" && reply !== null ? replyFirst : null,
+        alreadyStopped,
+        safety: movedPieceSafety(beforePos, move),
     };
 }
 
@@ -439,6 +574,11 @@ function evalOrMissing(score: EngineScore | null): string {
     return score ? formatEval(score) : "not analysed";
 }
 
+/** "-3.00 (Black is winning)"; with `when`, "-3.00 before (Black is winning)". */
+function evalWithWords(score: EngineScore, when = ""): string {
+    return `${formatEval(score)}${when !== "" ? ` ${when}` : ""} (${evalWords(score)})`;
+}
+
 function moveUnderReview(d: MoveDossier): string[] {
     const { ply, review, move } = d;
     const mover = sideName(ply.color);
@@ -458,7 +598,7 @@ function moveUnderReview(d: MoveDossier): string[] {
         out.push(`Opening position reached: ${opening}`);
     }
 
-    const chancesHead = `Winning chances for ${mover}:`;
+    const chancesHead = `Winning chances for ${mover}${role}:`;
     const evalHead = "Evaluation (White's point of view):";
     const before = review.evalBefore;
     const after = review.evalAfter;
@@ -480,7 +620,7 @@ function moveUnderReview(d: MoveDossier): string[] {
         );
     } else if (review.playedIsBest) {
         if (review.winBefore !== null) out.push(keptChances());
-        out.push(before ? `${evalHead} ${formatEval(before)}` : "Evaluation: not analysed");
+        out.push(before ? `${evalHead} ${evalWithWords(before)}` : "Evaluation: not analysed");
     } else {
         if (known) out.push(normalChances());
         if (before === null && after === null) {
@@ -490,7 +630,8 @@ function moveUnderReview(d: MoveDossier): string[] {
                 `${evalHead} ${formatEval(before as EngineScore)} before, after: not analysed`,
             );
         } else {
-            out.push(`${evalHead} ${evalOrMissing(before)} before, ${formatEval(after)} after`);
+            const from = before !== null ? evalWithWords(before, "before") : "not analysed before";
+            out.push(`${evalHead} ${from}, ${evalWithWords(after, "after")}`);
         }
     }
 
@@ -552,6 +693,49 @@ function positionSection(d: MoveDossier): string[] {
     return out;
 }
 
+/**
+ * "White's winning chances 14%, better than the move played (9%)": the mover's chances after a
+ * line of the position before the move, compared with the move played when its own are known.
+ */
+function lineChances(d: MoveDossier, line: AnnotatedLine): string {
+    const head = `${sideName(d.ply.color)}'s winning chances ${line.win}%`;
+    if (line.multipv === d.playedRank) return `${head}, the move played`;
+    // The move played has one number in the request: its own line's, when that line is printed.
+    const own = d.bestLines.find((l) => l.multipv === d.playedRank);
+    if (own === undefined && d.review.winAfter === null) return head;
+    const played = own !== undefined ? own.win : Math.round(d.review.winAfter as number);
+    const diff = line.win - played;
+    let verdict = "about the same as";
+    if (diff >= 3) verdict = "better than";
+    else if (diff <= -3) verdict = "worse than";
+    return `${head}, ${verdict} the move played (${played}%)`;
+}
+
+/** "   What 10. Qb5 does: queen from b7 to b5. From b5 it attacks: ... It defends: ..." */
+export function lineMoveText(facts: LineMoveFacts, opponent: string): string {
+    const parts = [`   What ${facts.move} does: ${facts.text}.`];
+    if (facts.to !== null) {
+        const attacks = facts.attacks.map(
+            (t) => `${pieceName(t.piece)} (${t.defended ? "defended" : "undefended"})`,
+        );
+        parts.push(
+            attacks.length > 0
+                ? `From ${facts.to} it attacks: ${capped(attacks)}.`
+                : `From ${facts.to} it attacks no piece${facts.checks ? " besides the king" : ""}.`,
+        );
+        if (facts.defends.length > 0) {
+            parts.push(`It defends: ${capped(facts.defends.map(pieceName))}.`);
+        }
+    }
+    if (facts.allowed.length > 0) {
+        const head = facts.compared
+            ? `${opponent} captures made possible by it`
+            : `${opponent} captures after it`;
+        parts.push(`${head}: ${facts.allowed.map((c) => localCapture(c)).join(", ")}.`);
+    }
+    return parts.join(" ");
+}
+
 function bestMovesSection(d: MoveDossier): string[] {
     const depth = d.depth !== null ? ` (depth ${d.depth})` : "";
     const out = [`ENGINE'S BEST MOVES IN THAT POSITION${depth}`];
@@ -559,7 +743,15 @@ function bestMovesSection(d: MoveDossier): string[] {
         out.push(NO_LINE);
         return out;
     }
-    for (const line of d.bestLines) out.push(formatLine(line, line.multipv));
+    const anyMate = d.bestLines.some((line) => line.score.type === "mate");
+    const opponent = sideName(opposite(d.ply.color));
+    d.bestLines.forEach((line, i) => {
+        const noMate = anyMate && line.score.type !== "mate" ? ", no forced mate in this line" : "";
+        const words = `${evalWords(line.score)}${noMate}`;
+        out.push(formatLine(line, line.multipv, words, lineChances(d, line)));
+        const facts = d.lineMoves[i] ?? null;
+        if (facts !== null) out.push(lineMoveText(facts, opponent));
+    });
     if (d.playedRank !== null) {
         out.push(`The move played is line ${d.playedRank}.`);
     } else {
@@ -577,6 +769,7 @@ function afterSection(d: MoveDossier): string[] {
         return out;
     }
     out.push(d.reply ? formatLine(d.reply, null) : NO_LINE);
+    if (d.replyMove !== null) out.push(lineMoveText(d.replyMove, sideName(d.ply.color)));
     return out;
 }
 
@@ -642,6 +835,18 @@ function capturesText(captures: LineCapture[]): string {
         .join("; ");
 }
 
+/**
+ * "; in short, Black wins a queen for a rook" (`tradeText` of the captures), or "" when there is
+ * none or `capturesText` does not name every capture ("and 1 more capture").
+ */
+function inShort(captures: LineCapture[]): string {
+    for (const color of ["white", "black"] as Color[]) {
+        if (captures.filter((c) => c.color === color).length > MAX_NAMED_CAPTURES) return "";
+    }
+    const trade = tradeText(captures);
+    return trade !== null ? `; in short, ${trade}` : "";
+}
+
 function netText(net: number, mover: string): string {
     if (net === 0) return "nothing is won or lost";
     return net > 0 ? `${mover} gains ${net} in material` : `${mover} loses ${-net} in material`;
@@ -661,7 +866,8 @@ function lineMaterialText(
     if (!line.settled) {
         return `in ${head}, captures go on after the last move shown, so no count is given`;
     }
-    const captures = line.captures.length > 0 ? `: ${capturesText(line.captures)}` : "";
+    const captures =
+        line.captures.length > 0 ? `: ${capturesText(line.captures)}${inShort(line.captures)}` : "";
     return `in ${head}, ${netText(line.net, mover)}${captures}`;
 }
 
@@ -678,7 +884,9 @@ function materialText(d: MoveDossier): string | null {
     const level = (line: LineMaterial) => line.mate === null && line.settled && line.net === 0;
     if (level(m.played) && (m.best === null || level(m.best))) {
         const where =
-            m.played.captures.length > 0 ? `, where ${capturesText(m.played.captures)}` : "";
+            m.played.captures.length > 0
+                ? `, where ${capturesText(m.played.captures)}${inShort(m.played.captures)}`
+                : "";
         const either = bestHead !== null ? ` Nothing is won or lost in ${bestHead} either.` : "";
         return `${label} nothing is won or lost in ${playedHead}${where}.${either}`;
     }
@@ -703,7 +911,10 @@ function fewPieces(pieces: PieceRef[]): string {
     return more > 0 ? `${shown.join(", ")} and ${more} more` : joinAnd(shown);
 }
 
-function lostDefenceText(lost: LostDefence): string {
+const DID_NOT_DECIDE = "it could already be won before the move, so this defence did not decide it";
+
+/** `already`: squares of pieces the opponent could already win before the move. */
+function lostDefenceText(lost: LostDefence, already: Set<number>): string {
     const status: string[] = [];
     status.push(
         lost.defenders.length > 0
@@ -713,6 +924,7 @@ function lostDefenceText(lost: LostDefence): string {
     status.push(
         lost.attackers.length > 0 ? `attacked by ${fewPieces(lost.attackers)}` : "not attacked",
     );
+    if (already.has(lost.piece.square)) status.push(DID_NOT_DECIDE);
     return `${pieceName(lost.piece)} (${status.join("; ")})`;
 }
 
@@ -727,23 +939,28 @@ function movedPieceLines(d: MoveDossier): string[] {
     // A promoted pawn is named with what it became, so that "no longer" is about the new piece.
     const name = m.before.role === m.after.role ? was : `${was} (now a ${m.after.role})`;
     const out: string[] = [];
+    const lostSquares = new Set(m.lost.map((lost) => lost.piece.square));
+    const kept = m.defended.filter((piece) => !lostSquares.has(piece.square)).map(pieceName);
     if (m.defended.length === 0) {
         if (deep) {
             out.push(`From ${from} ${was} defended no piece, so the move gives up no defence.`);
         }
-    } else {
-        if (deep) {
-            out.push(`From ${from} ${was} defended: ${capped(m.defended.map(pieceName))}.`);
-        }
-        if (m.lost.length > 0) {
-            out.push(
-                `${capitalise(name)} no longer defends: ${capped(m.lost.map(lostDefenceText), "; ")}.`,
-            );
-        } else if (deep) {
-            out.push(
-                `${capitalise(name)} no longer defends: nothing (from ${to} it still defends ${joinAnd(m.defended.map(pieceName))}).`,
-            );
-        }
+    } else if (m.lost.length > 0) {
+        const already = new Set(
+            (d.replyCaptures?.already ?? []).map((e) =>
+                capturedSquare(parsePosition(d.ply.fenAfter), e.capture.move),
+            ),
+        );
+        const lost = capped(
+            m.lost.map((l) => lostDefenceText(l, already)),
+            "; ",
+        );
+        const still = deep && kept.length > 0 ? ` It still defends ${joinAnd(kept)}.` : "";
+        out.push(`${capitalise(name)} no longer defends: ${lost}.${still}`);
+    } else if (deep) {
+        out.push(
+            `${capitalise(name)} gives up no defence: from ${to} it still defends ${joinAnd(kept)}.`,
+        );
     }
     if (!deep) return out;
     const after = `the ${m.after.role}`;
@@ -753,9 +970,18 @@ function movedPieceLines(d: MoveDossier): string[] {
     }
     if (m.newAttacks.length > 0) {
         const items = m.newAttacks.map(
-            (t) => `${pieceName(t.piece)}${t.defended ? "" : " (undefended)"}`,
+            (t) => `${pieceName(t.piece)} (${t.defended ? "defended" : "undefended"})`,
         );
         out.push(`From ${to} ${after} now attacks: ${capped(items)}.`);
+    }
+    if (d.safety !== null) {
+        const defence =
+            d.safety.defenders.length > 0
+                ? `defended by ${fewPieces(d.safety.defenders)}`
+                : "not defended";
+        out.push(
+            `On ${to} ${after} is attacked by ${fewPieces(d.safety.attackers)} and ${defence}.`,
+        );
     }
     return out;
 }
@@ -826,12 +1052,21 @@ function localCapture(capture: CaptureInfo, notes: string[] = []): string {
     return `${capture.san} (${[`${capture.attacker} takes ${capture.victim}`, exchange, ...notes].join("; ")})`;
 }
 
-function earlierText(e: EarlierCapture): string {
+/** `verdict`: what the engine's first choice (`first`, "30. Re1") does about it, when known. */
+function earlierText(
+    e: EarlierCapture,
+    first: string | null,
+    verdict: CaptureVerdict | null,
+): string {
     const notes: string[] = [];
     if (e.movedFrom !== null) {
         notes.push(`the ${e.capture.victim} could already be won on ${makeSquare(e.movedFrom)}`);
     }
     if (e.earlier !== null) notes.push(`before the move: ${e.earlier.san}`);
+    if (first !== null && verdict !== null) {
+        const does = verdict === "trades" ? "trades it off" : `${verdict} it`;
+        notes.push(`the engine's first choice ${first} ${does}`);
+    }
     return localCapture(e.capture, notes);
 }
 
@@ -858,9 +1093,15 @@ function replyCaptureLines(d: MoveDossier): string[] {
             out.push(`${made}: none`);
         }
         if (deep && split.already.length > 0) {
-            out.push(
-                `${opponent} captures of pieces that could already be won before the move: ${capped(split.already.map(earlierText))}`,
+            const best = d.bestLines[0];
+            const first =
+                d.alreadyStopped !== null && best !== undefined
+                    ? numberedLine(d.ply.fenBefore, [best.firstMove])
+                    : null;
+            const items = split.already.map((e, i) =>
+                earlierText(e, first, d.alreadyStopped?.[i] ?? null),
             );
+            out.push(`Already possible before the move, so not caused by it: ${capped(items)}`);
         }
     }
     if (deep && split.takeBack.length > 0) {

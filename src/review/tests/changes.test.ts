@@ -6,11 +6,17 @@ import type { Color, NormalMove, Square } from "chessops/types";
 import { makeSquare, opposite, parseSquare, parseUci } from "chessops/util";
 import { expect, test } from "vitest";
 import {
+    actingOn,
     attackedBy,
     defendedBy,
+    captureVerdict,
+    defendersOf,
+    isDefended,
     type LineChange,
     moveChanges,
+    movedPieceSafety,
     type PieceRef,
+    pieceActs,
     replyCaptures,
 } from "../changes";
 import { buildReviewGame, legalMoves, parsePosition } from "../game";
@@ -340,4 +346,94 @@ test("the cross-check itself sees a pin", () => {
     expect(slowActsOn(pos, sq("c3"), sq("d5"))).toBe(false);
     expect(slowActsOn(pos, sq("c3"), sq("e4"))).toBe(false);
     expect(slowActsOn(pos, sq("b4"), sq("c3"))).toBe(true);
+});
+
+test("pieceActs, isDefended and actingOn follow the module's rules", () => {
+    // The knight on e5 attacks c6, d7 and f7 (the king on e8 is not attacked) and defends d3.
+    const pos = parsePosition("r3k3/3p1p2/2n5/4N3/8/3P4/8/4K3 w - - 0 1");
+    const acts = pieceActs(pos.board, sq("e5"));
+    expect(acts.attacks.map((t) => `${piece(t.piece)}${t.defended ? " defended" : ""}`)).toEqual([
+        "black knight c6 defended",
+        "black pawn d7 defended",
+        "black pawn f7 defended",
+    ]);
+    expect(acts.defends.map(piece)).toEqual(["white pawn d3"]);
+    // The king defends; the knight on e5 has no defender.
+    expect(isDefended(pos.board, sq("f7"))).toBe(true);
+    expect(isDefended(pos.board, sq("e5"))).toBe(false);
+    expect(actingOn(pos.board, sq("d7"), "black").map(piece)).toEqual(["black king e8"]);
+    expect(actingOn(pos.board, sq("c6"), "black").map(piece)).toEqual(["black pawn d7"]);
+    expect(pieceActs(pos.board, sq("h1"))).toEqual({ attacks: [], defends: [] });
+});
+
+test("captureVerdict: the piece moved away, defended, still hanging, or traded off", () => {
+    // Nxf6+ wins the queen on f6.
+    const pos = parsePosition("4k1n1/6p1/5q2/3N4/8/8/8/6K1 b - - 0 1");
+    const move = (uci: string) => parseUci(uci) as NormalMove;
+    expect(captureVerdict(pos, move("f6d8"), sq("f6"))).toBe("stops");
+    expect(captureVerdict(pos, move("e8d8"), sq("f6"))).toBe("does not stop");
+    // The queen moves to a square where the knight wins it again.
+    expect(captureVerdict(pos, move("f6e7"), sq("f6"))).toBe("does not stop");
+    // dxe5 wins the pawn on e5; 3... exd4 moves it by taking, and 4. Nxd4 only takes it back.
+    const philidor = parsePosition(
+        "rnbqkbnr/ppp2ppp/3p4/4p3/3PP3/5N2/PPP2PPP/RNBQKB1R b KQkq - 0 3",
+    );
+    expect(captureVerdict(philidor, move("e5d4"), sq("e5"))).toBe("trades");
+    expect(captureVerdict(philidor, move("c8g4"), sq("e5"))).toBe("does not stop");
+    // The knight on e4 takes a defended knight on f6 and is taken back: traded, not kept.
+    const knights = parsePosition("4k3/6p1/5n2/8/4N3/8/8/4K3 w - - 0 1");
+    expect(captureVerdict(knights, move("e4f6"), sq("e4"))).toBe("trades");
+    // It takes a defended pawn instead: the recapture wins more than it took.
+    const pawn = parsePosition("4k3/6p1/5p2/8/4N3/8/8/4K3 w - - 0 1");
+    expect(captureVerdict(pawn, move("e4f6"), sq("e4"))).toBe("does not stop");
+});
+
+test("defendersOf: a king defends only when at most one enemy piece acts on the square", () => {
+    // f7 is defended only by the king on g8: attacked by the queen alone, the king can take back.
+    const one = parsePosition("6k1/5p2/8/8/8/8/8/K4Q2 w - - 0 1");
+    expect(defendersOf(one.board, sq("f7"), "black").map(piece)).toEqual(["black king g8"]);
+    expect(isDefended(one.board, sq("f7"))).toBe(true);
+    // A rook on f2 behind the queen does not act on f7; one on b7 does: the king no longer counts.
+    const two = parsePosition("6k1/1R3p2/8/8/8/8/8/K4Q2 w - - 0 1");
+    expect(defendersOf(two.board, sq("f7"), "black")).toEqual([]);
+    expect(isDefended(two.board, sq("f7"))).toBe(false);
+    expect(pieceActs(two.board, sq("f1")).attacks).toEqual([
+        { piece: { color: "black", role: "pawn", square: sq("f7") }, defended: false },
+    ]);
+});
+
+test("movedPieceSafety: attackers and defenders on the new square, none for castling", () => {
+    const pos = parsePosition("4k1n1/6p1/5q2/3N4/8/8/8/6K1 b - - 0 1");
+    const safety = movedPieceSafety(pos, parseUci("g8e7") as NormalMove);
+    expect(safety?.attackers.map(piece)).toEqual(["white knight d5"]);
+    expect(safety?.defenders.map(piece)).toEqual(["black king e8", "black queen f6"]);
+    // Not attacked on its new square.
+    expect(movedPieceSafety(pos, parseUci("g8h6") as NormalMove)).toBeNull();
+    // Castling and king moves are not reported.
+    const castle = parsePosition("4k3/8/8/8/8/8/8/4K2R w K - 0 1");
+    expect(movedPieceSafety(castle, parseUci("e1h1") as NormalMove)).toBeNull();
+    expect(movedPieceSafety(castle, parseUci("e1f2") as NormalMove)).toBeNull();
+});
+
+test("movedPieceSafety: the enemy king attacks only a piece that is not defended", () => {
+    // Qf6: attacked by the king on g7 alone and defended by the pawn on e5: no sentence.
+    const pos = parsePosition("8/6k1/8/4P3/8/8/8/K4Q2 w - - 0 1");
+    expect(movedPieceSafety(pos, parseUci("f1f6") as NormalMove)).toBeNull();
+    // Defended by nothing, the king is an attacker.
+    const alone = parsePosition("8/6k1/8/8/8/8/8/K4Q2 w - - 0 1");
+    expect(movedPieceSafety(alone, parseUci("f1f6") as NormalMove)).toEqual({
+        attackers: [{ color: "black", role: "king", square: sq("g7") }],
+        defenders: [],
+    });
+    // With a knight also attacking f6, only the knight is named.
+    const knight = parsePosition("8/3n2k1/8/4P3/8/8/8/K4Q2 w - - 0 1");
+    expect(movedPieceSafety(knight, parseUci("f1f6") as NormalMove)?.attackers.map(piece)).toEqual([
+        "black knight d7",
+    ]);
+    // d5: defended only by the king on e6, the pawn is attacked by the queen on d1 and the pawn
+    // on e4, so the king could not take back.
+    const pawn = parsePosition("8/8/3pk3/8/4P3/8/8/K2Q4 b - - 0 1");
+    const safety = movedPieceSafety(pawn, parseUci("d6d5") as NormalMove);
+    expect(safety?.attackers.map(piece)).toEqual(["white queen d1", "white pawn e4"]);
+    expect(safety?.defenders).toEqual([]);
 });

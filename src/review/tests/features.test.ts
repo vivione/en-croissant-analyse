@@ -46,7 +46,7 @@ test("pawns are listed by file, then rank", () => {
 });
 
 test("describeMaterial: start position, a lead, equal totals with different pieces", () => {
-    expect(describeMaterial(material(INITIAL_FEN))).toBe("Material is equal (39 v 39).");
+    expect(describeMaterial(material(INITIAL_FEN))).toBe("Material is level (39 v 39).");
     expect(describeMaterial(material("2b1k3/pppp4/8/8/8/8/PPPP4/R3K3 w - - 0 1"))).toBe(
         "White is ahead by 2 (White: 9, Black: 7): White has a rook for a bishop.",
     );
@@ -60,7 +60,7 @@ test("describeMaterial: start position, a lead, equal totals with different piec
         "Black is ahead by 11 (White: 0, Black: 11): Black has an extra queen and two extra pawns.",
     );
     expect(describeMaterial(material("2b1k3/pppppp2/8/8/8/8/PPPP4/R3K3 w - - 0 1"))).toBe(
-        "Material is equal (9 v 9), but White has a rook for a bishop and two pawns.",
+        "Material is level (9 v 9), but White has a rook for a bishop and two pawns.",
     );
 });
 
@@ -88,7 +88,7 @@ test("positionFacts: a hanging piece is in captures and in enPrise with its SEE"
     expect(f.captureCount).toBe(1);
     // If it were Black's move, the e5 knight could take the f3 knight for free.
     expect(f.enPrise.map((c) => [c.san, c.victim, c.see])).toEqual([["Nxf3+", "knight", 3]]);
-    expect(f.materialText).toBe("Material is equal (3 v 3).");
+    expect(f.materialText).toBe("Material is level (3 v 3).");
 });
 
 test("positionFacts: a piece attacked only by a pinned piece is not en prise", () => {

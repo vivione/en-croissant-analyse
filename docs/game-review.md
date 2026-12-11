@@ -334,18 +334,61 @@ request with the game and players, the move and its grade, the winning chances a
 what the move changes on the board, the position (FEN, every piece by square, material), the
 engine's lines from the position before the move and the line the engine expects after the move
 that was played, each played out move by move with what is captured along it and the material
-balance at the end, and the moves before and after it in the game. The system prompt tells the
+at the end, and the moves before and after it in the game. The system prompt tells the
 model to explain the move from these facts and to answer with a JSON object: a headline, an
 explanation, up to three alternatives and up to three chess themes. The request for the game
 summary holds the players, the result, the moves of the game, each side's accuracy and grades, how
 the winning chances moved, and the key moments.
+
+Evaluations are followed by their meaning in words, from White's point of view: "about equal"
+(below 0.30 pawns), "Black is slightly better" (below 0.90), "White is clearly better" (below
+2.00), "Black is winning", or "White has a forced mate" ("Evaluation (White's point of view): -3.00
+before (Black is winning), -6.33 after (Black is winning)"); the checkmate, game-over and "not
+analysed" forms have no words. The position block says "Material is level" rather than "equal",
+so that it is not read as an evaluation. When the reader played one side, the
+winning-chances line names the mover's role ("Winning chances for Black (the reader's opponent)").
+
+Each engine line reads like this:
+
+```text
+2. [-4.51, Black is winning; White's winning chances 16%, better than the move played (9%)] 10. Qb5 Nb4 11. axb4 Bxb5 12. cxb5 cxb4 ... | White takes: knight, bishop; Black takes: queen, pawn | Black wins a queen and a pawn for a bishop and a knight: Black gains 4 in material along this line; material afterwards: Black +4
+   What 10. Qb5 does: queen from b7 to b5. From b5 it attacks: the pawn on a5 (defended), the pawn on c5 (undefended), the knight on c6 (defended). It defends: the pawn on b2, the pawn on c4.
+```
+
+- The brackets hold the evaluation, its words and, in "ENGINE'S BEST MOVES", the mover's winning
+  chances after the line, compared with those after the move played ("better than" or "worse
+  than" at a difference of 3 points or more, else "about the same as"; the line of the move played
+  says "the move played", and when it is printed its own percentage is the one compared with).
+  When one printed line has a mate score, the others add "no forced mate in this line".
+- The material part names what each side takes, then the trade in words, from the line's own
+  captures: equal pieces cancel, then a bishop against a knight, and what is left reads "an even
+  trade", "Black wins a pawn", "Black wins a queen for a rook", "White wins the exchange (a rook
+  for a knight)" or "Black takes a rook for a bishop and two pawns, even in value". There is no
+  trade text for a line with a promotion, a mate score, a checkmate at its end, or captures that
+  go on after it: the material count two plies after the cut differs, a capture in the four plies
+  after it takes back on the square of a capture at the cut (a check in between does not hide
+  it), or the engine's line stops at a capture that can be taken back with a gain. The count and
+  "material afterwards: level" (or "White +2") follow. When the count starts at earlier captures,
+  the line's own trade comes first and the earlier moves are named: "in this line White wins a
+  pawn; counting 16. Nfxe5 dxe5 (played just before) as well: ...".
+- "What <move> does" gives what the first move of a line does, from the position before it, with
+  the rules of "WHAT THE MOVE CHANGES": the move in words (a captured piece with whether it was
+  defended on its square before the move), every enemy piece it attacks from its new square
+  ("it attacks no piece besides the king" after a check by that piece), the own pieces it defends
+  there, and the winning captures it allows the opponent (at most two; each counts that one square
+  only). After a move out of check there is nothing to compare with, and "captures after it"
+  lists every capture that wins, not only those the move allows. A deep request prints it under
+  every line whose first move is not the move played and under the opponent's reply in "AFTER THE
+  MOVE PLAYED"; a brief request under line 1 only, when it is not the move played. Every move it
+  names is a known move for the answer check.
 
 The section "WHAT THE MOVE CHANGES (computed from the board; exact)" states the facts that models
 most often got wrong when they had to work them out:
 
 - **Material**: what the side that moved wins or loses in the move played plus the engine's line
   after it, next to the same count for the engine's first choice, with every capture named by its
-  move (at most three per side). When the material ends level, the request says so and names the
+  move (at most three per side) and the trade in words over all of them ("in short, Black wins a
+  queen for a rook"), left out when a side has more captures than are named. When the material ends level, the request says so and names the
   captures of the line after the move played. When the previous move was a capture, the count
   starts before it ("Material, counted from before 12. Qxc8+"), so that taking back a piece is not
   counted as a gain; the material phrases after the engine's lines then count from the same point.
@@ -353,31 +396,41 @@ most often got wrong when they had to work them out:
   count covers the lines as the dossier prints them. For the dossier, a line that ends in the
   middle of captures is extended while captures follow, on any square (by at most four plies);
   when it still ends during an exchange, the request says that no count is given for it.
-- **The moved piece**: the own pieces it defended from its old square, those it no longer defends
-  (each with whether another piece still defends it and whether it is attacked), or a sentence
-  saying that it gives up no defence, and the pieces it newly defends and attacks from its new
-  square.
+- **The moved piece**: the own pieces it no longer defends (each with whether another piece still
+  defends it and whether it is attacked, and, when the opponent could already win that piece
+  before the move, that this defence did not decide it), followed by those it still defends; or a
+  sentence saying that it gives up no defence. Then the pieces it newly defends and attacks from
+  its new square and, when an enemy piece attacks it there, who attacks and defends it ("On d3 the
+  bishop is attacked by the knight on b4 and defended by the queen on d1").
 - **The other pieces** (deep requests): attacks they gain because the move opened a line or
   released a pin, and defences or attacks they lose because the moved piece stands in the way or
   a piece is now pinned.
 - **The opponent's captures** that come out ahead in the exchange on their square, split into
-  those the move made possible or bigger and those on pieces that could already be won before it
-  (compared with what the opponent could have won had it been its turn before the move; when
-  another piece made that earlier capture, it is named). When the move itself captured, taking
+  those the move made possible or bigger and those "Already possible before the move, so not
+  caused by it" (compared with what the opponent could have won had it been its turn before the
+  move; when another piece made that earlier capture, it is named). When the move played is not
+  the engine's first choice, each of the latter says what the first choice does about it: "stops
+  it" when after its first move the opponent has no capture of that piece that comes out ahead on
+  its square; "trades it off" when that first move is the piece capturing and it can only be taken
+  back for no more than it took; else "does not stop it". There is no verdict when the first
+  choice gives check, since the capture may only be delayed. When the move itself captured, taking
   the moved piece back for no more than it took is listed apart ("Black can take back on d4").
 
 "Defends" and "attacks" follow the rules of movement on the current board: sliders stop at the
 first piece, pawns act diagonally forward, a piece pinned to its own king acts only along the pin,
-kings are never listed as attacked. Castling reports the material, the other pieces' lines and the
+kings are never listed as attacked, and a king counts as a defender only when at most one enemy
+piece acts on the square (it could not take back otherwise); an enemy king is not named as an
+attacker of a defended moved piece. Attacked pieces are marked "(defended)" or "(undefended)". Castling reports the material, the other pieces' lines and the
 captures, not the king and rook themselves. A brief request prints the material line, the defences
-the moved piece gave up (when there are any) and the captures the move made possible (not the
-captures that only take back). Here is the
+the moved piece gave up (when there are any, without the pieces it still defends) and the
+captures the move made possible (not the captures that only take back). Here is the
 section for 2... e5 after 1. e4 e6 2. Nf3, a deep request:
 
 ```text
 WHAT THE MOVE CHANGES (computed from the board; exact)
-Material: nothing is won or lost in the move played and the engine's line after it, where White takes a pawn (3. Nxe5); Black takes a pawn (5... Qxe4+). Nothing is won or lost in the engine's first choice (2... d5) and its line either.
+Material: nothing is won or lost in the move played and the engine's line after it, where White takes a pawn (3. Nxe5); Black takes a pawn (5... Qxe4+); in short, an even trade. Nothing is won or lost in the engine's first choice (2... d5) and its line either.
 From e6 the pawn defended no piece, so the move gives up no defence.
+On e5 the pawn is attacked by the knight on f3 and not defended.
 White captures made possible or bigger by the move: Nxe5 (knight takes pawn; exchange on e5 alone: +1)
 ```
 
@@ -524,7 +577,7 @@ on every run):
   "tier": "brief | deep",
   "classification": "mistake",
   "model": "claude-opus-5-5",
-  "dossierVersion": 2,
+  "dossierVersion": 3,
   "probesUsed": 1,
   "unverified": [],
   "messages": [
@@ -1016,7 +1069,7 @@ A line of `train.jsonl` or `heldout.jsonl`:
   "language": "English",
   "tier": "brief | deep",
   "classification": "mistake",
-  "dossierVersion": 2,
+  "dossierVersion": 3,
   "writer": "<the model id the server reported>",
   "messages": [
     { "role": "system", "content": "<system prompt>" },

@@ -15,7 +15,8 @@ import { type CaptureInfo, legalCaptures, moveGain, passTurn } from "./material"
  * square by the rules of movement on the current board: sliders stop at the first piece, pawns
  * act diagonally forward only, and a piece pinned to its own king acts only along the line of the
  * pin. Kings are never defended or attacked here (checks are reported elsewhere); a king can
- * defend and attack.
+ * defend and attack, but it counts as a defender only when at most one enemy piece acts on the
+ * square (otherwise it could not take back there).
  */
 
 export interface PieceRef {
@@ -131,8 +132,8 @@ function refs(board: Board, squares: Iterable<Square>): PieceRef[] {
     return [...squares].sort(byFileThenRank).map((square) => ref(board, square));
 }
 
-/** Pieces of `color` (other than the one on `except`) that act on `target`. */
-function actingOn(board: Board, target: Square, color: Color, except?: Square): PieceRef[] {
+/** Pieces of `color` (other than the one on `except`) that act on `target`, in board order. */
+export function actingOn(board: Board, target: Square, color: Color, except?: Square): PieceRef[] {
     const found: Square[] = [];
     for (const square of board[color]) {
         if (square !== target && square !== except && reach(board, square).has(target)) {
@@ -140,6 +141,44 @@ function actingOn(board: Board, target: Square, color: Color, except?: Square): 
         }
     }
     return refs(board, found);
+}
+
+/**
+ * The pieces of `color` (other than the one on `except`) that defend `target`: those acting on it,
+ * without their king when two or more enemy pieces act on it (see the module comment).
+ */
+export function defendersOf(
+    board: Board,
+    target: Square,
+    color: Color,
+    except?: Square,
+): PieceRef[] {
+    const found = actingOn(board, target, color, except);
+    if (actingOn(board, target, opposite(color)).length < 2) return found;
+    return found.filter((piece) => piece.role !== "king");
+}
+
+/** Whether a piece of the same side defends the piece on `square` (see `defendersOf`). */
+export function isDefended(board: Board, square: Square): boolean {
+    const piece = board.get(square);
+    return piece !== undefined && defendersOf(board, square, piece.color).length > 0;
+}
+
+/** What the piece on `square` acts on: enemy pieces it attacks and own pieces it defends. */
+export interface PieceActs {
+    attacks: NewTarget[];
+    defends: PieceRef[];
+}
+
+/** `PieceActs` of the piece on `square`, both lists in board order. */
+export function pieceActs(board: Board, square: Square): PieceActs {
+    return {
+        attacks: refs(board, attackedBy(board, square)).map((piece) => ({
+            piece,
+            defended: isDefended(board, piece.square),
+        })),
+        defends: refs(board, defendedBy(board, square)),
+    };
 }
 
 interface MoveSquares {
@@ -204,13 +243,13 @@ function movedPieceChanges(
         defended: refs(before, defended),
         lost: refs(after, defended.diff(defendsNow)).map((piece) => ({
             piece,
-            defenders: actingOn(after, piece.square, mover, to),
+            defenders: defendersOf(after, piece.square, mover, to),
             attackers: actingOn(after, piece.square, opposite(mover)),
         })),
         newDefends: refs(after, defendsNow.diff(defended)),
         newAttacks: refs(after, attackedBy(after, to).diff(attackedBefore)).map((piece) => ({
             piece,
-            defended: actingOn(after, piece.square, piece.color).length > 0,
+            defended: isDefended(after, piece.square),
         })),
     };
 }
@@ -337,4 +376,53 @@ export function replyCaptures(before: Chess, move: NormalMove): ReplyCaptures {
         already.push({ capture, movedFrom: old ?? null, earlier: same ? null : asGood[0] });
     }
     return { compared: true, allowed, already, takeBack };
+}
+
+/** What a move does about a capture the opponent could already make (see `captureVerdict`). */
+export type CaptureVerdict = "stops" | "trades" | "does not stop";
+
+/**
+ * What `move` (legal in `before`, chessops form) does about the capture of the mover's piece on
+ * `square`: "stops" when after it the opponent has no capture of that piece, on the square where
+ * it then stands, that comes out ahead on that square (SEE > 0); "trades" when `move` is that
+ * piece capturing and every such capture only takes back as much as it took (SEE no more than
+ * that, as `takeBack` in `replyCaptures`); else "does not stop".
+ */
+export function captureVerdict(before: Chess, move: NormalMove, square: Square): CaptureVerdict {
+    const after = before.clone();
+    after.play(move);
+    const squares = moveSquares(before, move);
+    const i = squares.from.indexOf(square);
+    const now = i >= 0 ? squares.to[i] : square;
+    const took =
+        i >= 0 && squares.captured !== null
+            ? moveGain(before, { from: move.from, to: move.to })
+            : 0;
+    const gains = legalCaptures(after)
+        .filter((capture) => capture.see > 0 && capturedSquare(after, capture.move) === now)
+        .map((capture) => capture.see);
+    if (gains.length === 0) return "stops";
+    return gains.every((see) => see <= took) ? "trades" : "does not stop";
+}
+
+/** The opponent's pieces that act on the moved piece on its new square, and the mover's own. */
+export interface PieceSafety {
+    attackers: PieceRef[];
+    defenders: PieceRef[];
+}
+
+/**
+ * Who attacks and defends the piece `move` (legal in `before`, chessops form) puts on its square
+ * (defenders as `defendersOf`; the enemy king is no attacker of a defended piece, it could not
+ * take it); null for castling, a king move, or when no enemy piece attacks it there.
+ */
+export function movedPieceSafety(before: Chess, move: NormalMove): PieceSafety | null {
+    if (isCastling(before, move) || before.board.get(move.from)?.role === "king") return null;
+    const after = before.clone();
+    after.play(move);
+    const defenders = defendersOf(after.board, move.to, before.turn);
+    let attackers = actingOn(after.board, move.to, opposite(before.turn));
+    if (defenders.length > 0) attackers = attackers.filter((piece) => piece.role !== "king");
+    if (attackers.length === 0) return null;
+    return { attackers, defenders };
 }

@@ -136,7 +136,7 @@ test("legal line from 'before': query keeps the game history, result has the con
         "Engine evaluation (depth 14, White's point of view): +0.30; winning chances for White: 53%",
     );
     expect(lines[3]).toBe(
-        "Engine's best continuation: [+0.30] 5. e5 d5 6. Bb5 Ne4 7. Nxd4 Bd7 | White: pawn | White gains 1 in material along this line; balance afterwards: equal",
+        "Engine's best continuation: [+0.30, White is slightly better] 5. e5 d5 6. Bb5 Ne4 7. Nxd4 Bd7 | White takes: pawn | White wins a pawn: White gains 1 in material along this line; material afterwards: level",
     );
     expect(lines[4]).toBe(
         "Material in the position reached, before that continuation: Black is ahead by 1 (White: 38, Black: 39): Black has an extra pawn.",
@@ -169,7 +169,7 @@ test("legal line from 'after' with an exchange along the continuation", async ()
     expect(text).toContain("Played from the position after 4. Ng5: 4... d5 5. exd5 Nxd5 6. Nxf7");
     expect(text).toContain("(Black to move)");
     expect(text).toContain(
-        "Engine's best continuation: [+0.60] 6... Kxf7 7. Qf3+ Ke6 8. Nc3 | Black: knight |",
+        "Engine's best continuation: [+0.60, White is slightly better] 6... Kxf7 7. Qf3+ Ke6 8. Nc3 | Black takes: knight |",
     );
     expect(text).toContain("Material in the position reached, before that continuation:");
     expect(outcome.knownMoves).toContain("Qf3");
@@ -211,7 +211,7 @@ test("'pass' flips the side, sends a bare FEN and adds the hypothetical line", a
         "This position is hypothetical (Black skipped a move): it shows what White threatens, it is not an evaluation of the game.",
     );
     expect(text).toContain(
-        "Engine's best continuation: [+5.00] 5. Nxf7 Qe7 6. Nxh8 | White: pawn, rook |",
+        "Engine's best continuation: [+5.00, White is winning] 5. Nxf7 Qe7 6. Nxh8 | White takes: pawn, rook |",
     );
     expect(text.split("\n").at(-1)).toContain("This position is hypothetical");
 });

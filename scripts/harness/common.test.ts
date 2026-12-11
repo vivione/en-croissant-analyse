@@ -26,5 +26,5 @@ test("a dataset record carries the version of the request format", () => {
     };
     const record = datasetRecord(result, transcript);
     expect(record.dossierVersion).toBe(DOSSIER_VERSION);
-    expect(DOSSIER_VERSION).toBe(2);
+    expect(DOSSIER_VERSION).toBe(3);
 });

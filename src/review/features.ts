@@ -138,14 +138,14 @@ function imbalance(material: MaterialCount, first: Color): string | null {
 }
 
 /**
- * "Material is equal (31 v 31)." / "White is ahead by 2 (White: 33, Black: 31): White has a rook
- * for a bishop." / "Material is equal (31 v 31), but White has a rook for a bishop and two pawns."
+ * "Material is level (31 v 31)." / "White is ahead by 2 (White: 33, Black: 31): White has a rook
+ * for a bishop." / "Material is level (31 v 31), but White has a rook for a bishop and two pawns."
  * The imbalance clause is added whenever the piece counts differ; the side that is ahead (White
  * when level) is named first.
  */
 export function describeMaterial(material: MaterialCount): string {
     if (material.diff === 0) {
-        const head = `Material is equal (${material.white} v ${material.black})`;
+        const head = `Material is level (${material.white} v ${material.black})`;
         const clause = imbalance(material, "white");
         return clause === null ? `${head}.` : `${head}, but ${clause}.`;
     }

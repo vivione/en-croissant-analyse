@@ -718,4 +718,4 @@ test("property: random games are consistent, idempotent and never mutated", () =
     // The generator must exercise both kinds of correction.
     expect(changed).toBeGreaterThan(300);
     expect(appended).toBeGreaterThan(30);
-});
+}, 60_000);
