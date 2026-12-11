@@ -27,9 +27,11 @@ Prices seen in December 2026 (check the live price, they change often and the so
 | A100 80 GB | 80 GB  | about $1.39–$2.19 | the comfortable choice            |
 | H100 80 GB | 80 GB  | about $2.69–$4.39 | fastest, most expensive           |
 
-How long a whole pilot takes (download, dry run, training, the two answer files), **all
-estimates** (step 5 shows the arithmetic; nobody has published a training time for this model on
-these GPUs, and the memory figures come from search results, not from pages we could read):
+How long a whole pilot takes (download, dry run, training, the two answer files) for a set of
+about 2,000 lines, **all estimates** (step 5 shows the arithmetic; nobody has published a
+training time for this model on these GPUs, and the memory figures come from search results, not
+from pages we could read). The time grows with the number of lines: 3,000 lines take one and a
+half times as long.
 
 | GPU        | Training (2 epochs) | Whole pilot | Cost at the prices above |
 | ---------- | ------------------- | ----------- | ------------------------ |
