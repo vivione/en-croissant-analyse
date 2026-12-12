@@ -539,9 +539,12 @@ def dry_run_end(args, trainer, report, full_train_tokens, train_seconds, dry_tok
           f"(the dry run used the {len(trainer.train_dataset)} longest lines)")
     if tps:
         hours = full_train_tokens * args.epochs / tps / 3600
-        print(f"Training speed in the dry run: {tps:,.0f} tokens per second (includes start-up, so a little low).")
+        # Measured once (RTX PRO 6000, 11 and 12 December 2026): 1,109 tokens per second in the dry
+        # run, 1,934 in the real run that followed, so the estimate below is an upper bound.
+        print(f"Training speed in the dry run: {tps:,.0f} tokens per second (includes the start-up, so it is low: "
+              "in the one case measured, the real run was 1.7 times as fast as its dry run).")
         print(f"Estimated time for the real run: {full_train_tokens:,} tokens x {args.epochs:g} epochs / {tps:,.0f} "
-              f"tokens/s = about {hours:.1f} hours, plus evaluation.")
+              f"tokens/s = at most about {hours:.1f} hours (probably clearly less, see the line above), plus evaluation.")
     print(f"Dry run complete. Report: {os.path.join(args.out, 'dry-run.json')}")
     # Generation is checked by generate.py, in its own process: a generation
     # inside the training process failed on a first GPU run (training mode,
